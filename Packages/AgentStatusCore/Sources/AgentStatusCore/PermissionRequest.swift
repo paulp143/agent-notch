@@ -75,9 +75,13 @@ public struct PermissionRequest: Identifiable, Equatable, Sendable {
     /// nil = "Always allow" is disabled.
     public let suggestion: PermissionSuggestion?
     public let receivedAt: Date
+    /// AskUserQuestion the notch can answer (Phase 4, #15). nil for other tools and for questions
+    /// that must be answered in the terminal.
+    public let questionSet: AgentQuestionSet?
 
     public init(id: UUID, sessionID: String, projectName: String, toolName: String,
-                detail: PermissionDetail, suggestion: PermissionSuggestion?, receivedAt: Date) {
+                detail: PermissionDetail, suggestion: PermissionSuggestion?, receivedAt: Date,
+                questionSet: AgentQuestionSet? = nil) {
         self.id = id
         self.sessionID = sessionID
         self.projectName = projectName
@@ -85,9 +89,11 @@ public struct PermissionRequest: Identifiable, Equatable, Sendable {
         self.detail = detail
         self.suggestion = suggestion
         self.receivedAt = receivedAt
+        self.questionSet = questionSet
     }
 
     /// Allowing these needs updatedInput (Phase 4, #15). The notch never decides them.
+    /// AskUserQuestion is answered through `questionSet` instead (Phase 4); ExitPlanMode stays in the terminal.
     public static let undecidableTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
     public static func isDecidable(toolName: String) -> Bool {
@@ -96,7 +102,8 @@ public struct PermissionRequest: Identifiable, Equatable, Sendable {
 
     /// The notch only decides requests whose full content it can show.
     public var mustAnswerInTerminal: Bool {
-        !Self.isDecidable(toolName: toolName) || detail.isTruncated
+        if toolName == AgentQuestionParser.toolName { return questionSet == nil }
+        return !Self.isDecidable(toolName: toolName) || detail.isTruncated
     }
 }
 
@@ -121,6 +128,7 @@ public enum PermissionRequestParser {
         let toolName = HookWireProtocol.truncate(rawName, to: 128) ?? "Tool"
         let input = object["tool_input"] as? [String: Any] ?? [:]
         let suggestions = object["permission_suggestions"] as? [Any] ?? []
+        let questionSet = rawName == AgentQuestionParser.toolName ? AgentQuestionParser.parse(input) : nil
         return PermissionRequest(
             id: id,
             sessionID: event.sessionID,
@@ -128,7 +136,8 @@ public enum PermissionRequestParser {
             toolName: toolName,
             detail: detail(from: input),
             suggestion: alwaysAllowSuggestion(from: suggestions),
-            receivedAt: receivedAt
+            receivedAt: receivedAt,
+            questionSet: questionSet
         )
     }
 
