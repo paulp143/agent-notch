@@ -13,7 +13,9 @@ struct AgentSessionListView: View {
 
     var body: some View {
         Group {
-            if manager.sessions.isEmpty {
+            if let request = manager.permissionRequests.first {
+                AgentPermissionView(request: request, total: manager.permissionRequests.count)
+            } else if manager.sessions.isEmpty {
                 VStack(spacing: 8) {
                     EmptyStateView(message: "No Claude Code sessions")
                     if manager.hookStatus != .installed {
