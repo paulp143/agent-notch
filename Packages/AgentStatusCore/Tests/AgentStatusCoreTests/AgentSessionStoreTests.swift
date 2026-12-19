@@ -65,6 +65,20 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(store.sessions["s1"]?.lastAction, "Needs permission: Bash")
     }
 
+    func testQuestionRequestWaiting() {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "AskUserQuestion"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Asks a question")
+    }
+
+    func testAnsweredQuestionResumesWorking() {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "AskUserQuestion"), at: t0)
+        store.apply(ev(.postToolUse, tool: "AskUserQuestion"), at: t0.addingTimeInterval(1))
+        XCTAssertEqual(store.sessions["s1"]?.state, .working)
+    }
+
     func testNotificationPermissionPromptWaiting() {
         var store = AgentSessionStore()
         store.apply(ev(.notification, type: "permission_prompt", message: "Allow?"), at: t0)

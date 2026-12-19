@@ -80,8 +80,9 @@ public struct AgentSessionStore: Equatable, Sendable {
             return Effect(createIfMissing: true, state: .working,
                           lastAction: "\(event.toolName ?? "Tool") failed")
         case .permissionRequest:
-            return Effect(createIfMissing: true, state: .waitingForInput,
-                          lastAction: "Needs permission: \(event.toolName ?? "tool")")
+            let action = event.toolName == AgentQuestionParser.toolName
+                ? "Asks a question" : "Needs permission: \(event.toolName ?? "tool")"
+            return Effect(createIfMissing: true, state: .waitingForInput, lastAction: action)
         case .notification:
             guard let type = event.notificationType, waitingNotificationTypes.contains(type) else { return nil }
             return Effect(createIfMissing: true, state: .waitingForInput, lastAction: event.message ?? "Needs input")
