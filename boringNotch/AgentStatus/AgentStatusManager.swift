@@ -132,7 +132,7 @@ final class AgentStatusManager: ObservableObject {
                 let event = try HookWireProtocol.parse(data)
                 Task { @MainActor in AgentStatusManager.shared.handle(event) }
             } catch {
-                Logger.log("Dropped hook message: \(error)", category: .warning)
+                print("Agent Notch: dropped hook message: \(error)")
             }
         }
         do {
@@ -143,7 +143,7 @@ final class AgentStatusManager: ObservableObject {
         } catch {
             isListening = false
             serverError = "Could not listen on \(paths.socketURL.path): \(Self.describe(error))"
-            Logger.log(serverError ?? "", category: .error)
+            print("Agent Notch: \(serverError ?? "")")
         }
         expiryTimer?.invalidate()
         expiryTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
