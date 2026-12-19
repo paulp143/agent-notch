@@ -133,6 +133,11 @@ final class AgentStatusManager: ObservableObject {
             for id in permissionQueue.removeAll(sessionID: event.sessionID) {
                 replyChannels.removeValue(forKey: id)?.cancel()
             }
+        } else if PermissionQueue.answersPendingQuestion(event) {
+            // Answered in the terminal or editor: the notch question is stale.
+            for id in permissionQueue.removeQuestions(sessionID: event.sessionID) {
+                replyChannels.removeValue(forKey: id)?.cancel()
+            }
         }
         if let channel { enqueuePermission(request, channel: channel) }
         publish()
