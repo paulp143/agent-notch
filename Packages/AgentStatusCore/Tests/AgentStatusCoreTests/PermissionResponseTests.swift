@@ -106,4 +106,30 @@ final class PermissionResponseTests: XCTestCase {
             XCTAssertFalse(PermissionQueue.endsPendingRequests(kind), "\(kind)")
         }
     }
+
+    func testAllowWithInputBytes() {
+        let input = Data(#"{"questions":[],"answers":{"Q?":"A"}}"#.utf8)
+        XCTAssertEqual(text(PermissionResponseBuilder.json(for: .allowWithInput(input))),
+                       "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"Q?\":\"A\"},\"questions\":[]}},\"hookEventName\":\"PermissionRequest\"}}\n")
+    }
+
+    func testAllowWithInvalidInputGivesNoAnswer() {
+        XCTAssertTrue(PermissionResponseBuilder.json(for: .allowWithInput(Data("[]".utf8))).isEmpty)
+        XCTAssertTrue(PermissionResponseBuilder.json(for: .allowWithInput(Data("nope".utf8))).isEmpty)
+    }
+
+    func testQuestionAnswerRoundTrip() throws {
+        let raw = #"{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}]}]}"#
+        let object = try XCTUnwrap((try JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any])
+        let set = try XCTUnwrap(AgentQuestionParser.parse(object))
+        let input = try XCTUnwrap(set.updatedInput(answers: [AgentQuestionAnswer(selected: [1])]))
+        let data = PermissionResponseBuilder.json(for: .allowWithInput(input))
+        XCTAssertTrue(text(data).hasPrefix("{\"hookSpecificOutput\":"))
+        let root = try XCTUnwrap((try JSONSerialization.jsonObject(with: data)) as? [String: Any])
+        let output = try XCTUnwrap(root["hookSpecificOutput"] as? [String: Any])
+        let decision = try XCTUnwrap(output["decision"] as? [String: Any])
+        XCTAssertEqual(decision["behavior"] as? String, "allow")
+        let updated = try XCTUnwrap(decision["updatedInput"] as? [String: Any])
+        XCTAssertEqual(updated["answers"] as? [String: String], ["Which color?": "Blue"])
+    }
 }

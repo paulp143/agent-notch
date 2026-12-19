@@ -100,6 +100,22 @@ final class PermissionHookScriptTests: XCTestCase {
         XCTAssertEqual(result.stdout, PermissionResponseBuilder.json(for: .allow))
     }
 
+    func testPrintsQuestionReplyUnchanged() throws {
+        let reply = PermissionResponseBuilder.json(for: .allowWithInput(Data(#"{"questions":[{"question":"Welche Früchte?","options":[{"label":"Äpfel"},{"label":"Kirschen 🍒"}]}],"answers":{"Welche Früchte?":"Äpfel, Kirschen 🍒"}}"#.utf8)))
+        XCTAssertFalse(reply.isEmpty)
+        let dir = try makeDir()
+        let server = AgentSocketServer(socketURL: dir.appendingPathComponent("agent.sock")) { _, channel in
+            channel?.reply(reply)
+        }
+        try server.start()
+        addTeardownBlock { server.stop() }
+        let url = try writeScript(in: dir, socketPath: dir.appendingPathComponent("agent.sock").path)
+
+        let result = try runScript(url, stdin: permissionStdin())
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, reply)
+    }
+
     func testCancelledPrintsNothing() throws {
         let dir = try makeDir()
         let server = AgentSocketServer(socketURL: dir.appendingPathComponent("agent.sock")) { _, channel in

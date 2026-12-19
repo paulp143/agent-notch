@@ -4,6 +4,8 @@ public enum PermissionDecision: Equatable, Sendable {
     case allow
     case allowAlways(PermissionSuggestion)
     case deny(message: String?)
+    /// AskUserQuestion (Phase 4): allow with the full tool_input including "answers" (a JSON object).
+    case allowWithInput(Data)
 }
 
 public enum PermissionResponseBuilder {
@@ -25,6 +27,9 @@ public enum PermissionResponseBuilder {
             let trimmed = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let text = trimmed.isEmpty ? defaultDenyMessage : String(trimmed.prefix(maxMessageCharacters))
             body = ["behavior": "deny", "message": text]
+        case .allowWithInput(let input):
+            guard let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] else { return Data() }
+            body = ["behavior": "allow", "updatedInput": object]
         }
         let output: [String: Any] = ["hookEventName": "PermissionRequest", "decision": body]
         let root: [String: Any] = ["hookSpecificOutput": output]
