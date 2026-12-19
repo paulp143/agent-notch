@@ -4,6 +4,8 @@ public enum PermissionDecision: Equatable, Sendable {
     case allow
     case allowAlways(PermissionSuggestion)
     case deny(message: String?)
+    /// AskUserQuestion (Phase 4): allow with the full tool_input including "answers" (a JSON object).
+    case allowWithInput(Data)
 }
 
 public enum PermissionResponseBuilder {
@@ -25,6 +27,9 @@ public enum PermissionResponseBuilder {
             let trimmed = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let text = trimmed.isEmpty ? defaultDenyMessage : String(trimmed.prefix(maxMessageCharacters))
             body = ["behavior": "deny", "message": text]
+        case .allowWithInput(let input):
+            guard let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] else { return Data() }
+            body = ["behavior": "allow", "updatedInput": object]
         }
         let output: [String: Any] = ["hookEventName": "PermissionRequest", "decision": body]
         let root: [String: Any] = ["hookSpecificOutput": output]
@@ -67,11 +72,28 @@ public struct PermissionQueue: Equatable, Sendable {
         return removed
     }
 
+    /// Removes the open questions (AskUserQuestion) of a session and returns their ids.
+    @discardableResult
+    public mutating func removeQuestions(sessionID: String) -> [UUID] {
+        let removed = items.filter { $0.sessionID == sessionID && $0.questionSet != nil }.map(\.id)
+        items.removeAll { $0.sessionID == sessionID && $0.questionSet != nil }
+        return removed
+    }
+
     @discardableResult
     public mutating func removeAll() -> [UUID] {
         let removed = items.map(\.id)
         items.removeAll()
         return removed
+    }
+
+    /// True when the event shows that Claude Code already got an answer to its question elsewhere
+    /// (for example in the terminal or the VS Code dialog). Claude asks one question at a time, so the
+    /// open notch question of the same session is stale. Permissions keep waiting: parallel calls of
+    /// the same tool are possible there.
+    public static func answersPendingQuestion(_ event: HookEvent) -> Bool {
+        (event.kind == .postToolUse || event.kind == .postToolUseFailure)
+            && event.toolName == AgentQuestionParser.toolName
     }
 
     /// Events after which an open request of the same session can no longer be answered.

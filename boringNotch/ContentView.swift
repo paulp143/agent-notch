@@ -646,7 +646,8 @@ struct ContentView: View {
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
-        guard vm.notchState == .open && !vm.isHoveringCalendar else { return }
+        // While a permission request or question is shown, scrolling its content must not close the notch.
+        guard vm.notchState == .open && !vm.isHoveringCalendar && !holdsOpenForPermission else { return }
 
         withAnimation(animationSpring) {
             gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20

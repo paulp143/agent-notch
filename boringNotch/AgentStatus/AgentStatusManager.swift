@@ -4,6 +4,7 @@
 //
 //  Receives Claude Code hook events and publishes session state for the notch (#5).
 //  Phase 3 (#11): permission requests answered from the notch.
+//  Phase 4 (#15): Claude's questions (AskUserQuestion) answered from the notch.
 //
 
 import AgentStatusCore
@@ -132,12 +133,23 @@ final class AgentStatusManager: ObservableObject {
             for id in permissionQueue.removeAll(sessionID: event.sessionID) {
                 replyChannels.removeValue(forKey: id)?.cancel()
             }
+        } else if PermissionQueue.answersPendingQuestion(event) {
+            // Answered in the terminal or editor: the notch question is stale.
+            for id in permissionQueue.removeQuestions(sessionID: event.sessionID) {
+                replyChannels.removeValue(forKey: id)?.cancel()
+            }
         }
         if let channel { enqueuePermission(request, channel: channel) }
         publish()
     }
 
     func decide(_ id: UUID, _ decision: PermissionDecision) {
+        // Changed input is only ever sent for an AskUserQuestion the notch parsed itself.
+        if case .allowWithInput = decision,
+           permissionQueue.items.first(where: { $0.id == id })?.questionSet == nil {
+            answerInTerminal(id)
+            return
+        }
         permissionQueue.remove(id)
         if let channel = replyChannels.removeValue(forKey: id) {
             channel.reply(PermissionResponseBuilder.json(for: decision))
@@ -150,6 +162,17 @@ final class AgentStatusManager: ObservableObject {
         permissionQueue.remove(id)
         replyChannels.removeValue(forKey: id)?.cancel()
         publish()
+    }
+
+    /// Sends the answers of an AskUserQuestion request. Anything incomplete goes to the terminal instead.
+    func answerQuestions(_ id: UUID, _ answers: [AgentQuestionAnswer]) {
+        guard let questionSet = permissionQueue.items.first(where: { $0.id == id })?.questionSet,
+              let input = questionSet.updatedInput(answers: answers)
+        else {
+            answerInTerminal(id)
+            return
+        }
+        decide(id, .allowWithInput(input))
     }
 
     func replyChannelClosed(_ id: UUID) {
@@ -256,7 +279,7 @@ final class AgentStatusManager: ObservableObject {
     private func enqueuePermission(_ request: PermissionRequest?, channel: AgentReplyChannel) {
         guard let request, Defaults[.agentPermissionsEnabled], channel.isOpen,
               !Self.isScreenLocked,
-              !request.mustAnswerInTerminal,
+              request.isShownInNotch(questionsEnabled: Defaults[.agentQuestionsEnabled]),
               permissionQueue.enqueue(request)
         else {
             channel.cancel()

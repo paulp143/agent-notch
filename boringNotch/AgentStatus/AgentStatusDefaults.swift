@@ -16,4 +16,5 @@ extension Defaults.Keys {
     static let agentPermissionTimeout = Key<Int>("agentPermissionTimeout", default: 60)
     static let agentPermissionAutoOpen = Key<Bool>("agentPermissionAutoOpen", default: true)
     static let agentPermissionSound = Key<Bool>("agentPermissionSound", default: false)
+    static let agentQuestionsEnabled = Key<Bool>("agentQuestionsEnabled", default: true)
 }

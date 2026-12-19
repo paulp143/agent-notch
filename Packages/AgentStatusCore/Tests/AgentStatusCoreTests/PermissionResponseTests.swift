@@ -106,4 +106,64 @@ final class PermissionResponseTests: XCTestCase {
             XCTAssertFalse(PermissionQueue.endsPendingRequests(kind), "\(kind)")
         }
     }
+
+    func testAllowWithInputBytes() {
+        let input = Data(#"{"questions":[],"answers":{"Q?":"A"}}"#.utf8)
+        XCTAssertEqual(text(PermissionResponseBuilder.json(for: .allowWithInput(input))),
+                       "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"Q?\":\"A\"},\"questions\":[]}},\"hookEventName\":\"PermissionRequest\"}}\n")
+    }
+
+    func testAllowWithInvalidInputGivesNoAnswer() {
+        XCTAssertTrue(PermissionResponseBuilder.json(for: .allowWithInput(Data("[]".utf8))).isEmpty)
+        XCTAssertTrue(PermissionResponseBuilder.json(for: .allowWithInput(Data("nope".utf8))).isEmpty)
+    }
+
+    func testQuestionAnswerRoundTrip() throws {
+        let raw = #"{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}]}]}"#
+        let object = try XCTUnwrap((try JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any])
+        let set = try XCTUnwrap(AgentQuestionParser.parse(object))
+        let input = try XCTUnwrap(set.updatedInput(answers: [AgentQuestionAnswer(selected: [1])]))
+        let data = PermissionResponseBuilder.json(for: .allowWithInput(input))
+        XCTAssertTrue(text(data).hasPrefix("{\"hookSpecificOutput\":"))
+        let root = try XCTUnwrap((try JSONSerialization.jsonObject(with: data)) as? [String: Any])
+        let output = try XCTUnwrap(root["hookSpecificOutput"] as? [String: Any])
+        let decision = try XCTUnwrap(output["decision"] as? [String: Any])
+        XCTAssertEqual(decision["behavior"] as? String, "allow")
+        let updated = try XCTUnwrap(decision["updatedInput"] as? [String: Any])
+        XCTAssertEqual(updated["answers"] as? [String: String], ["Which color?": "Blue"])
+        XCTAssertEqual((updated["questions"] as? [Any])?.count, 1)
+    }
+
+    private func questionRequest(_ session: String) throws -> PermissionRequest {
+        let json = #"{"session_id":"SID","hook_event_name":"PermissionRequest","cwd":"/Users/x/proj","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Q?","options":[{"label":"A"},{"label":"B"}]}]}}"#
+            .replacingOccurrences(of: "SID", with: session)
+        return try PermissionRequestParser.parse(Data("AGENTNOTCH/2 -\n\(json)\n".utf8), id: UUID(), receivedAt: Date())
+    }
+
+    private func event(_ kind: HookEventKind, tool: String?) -> HookEvent {
+        HookEvent(kind: kind, sessionID: "s1", cwd: "/Users/x/proj", toolName: tool, toolSummary: nil,
+                  notificationType: nil, message: nil, source: nil, errorType: nil)
+    }
+
+    func testRemoveQuestionsKeepsPermissionsAndOtherSessions() throws {
+        var queue = PermissionQueue()
+        let permission = request("s1")
+        let question = try questionRequest("s1")
+        let otherSession = try questionRequest("s2")
+        XCTAssertTrue(queue.enqueue(permission))
+        XCTAssertTrue(queue.enqueue(question))
+        XCTAssertTrue(queue.enqueue(otherSession))
+        XCTAssertEqual(queue.removeQuestions(sessionID: "s1"), [question.id])
+        XCTAssertEqual(queue.items.map(\.id), [permission.id, otherSession.id])
+        XCTAssertEqual(queue.removeQuestions(sessionID: "s1"), [])
+    }
+
+    func testOnlyFinishedQuestionToolAnswersPendingQuestion() {
+        XCTAssertTrue(PermissionQueue.answersPendingQuestion(event(.postToolUse, tool: "AskUserQuestion")))
+        XCTAssertTrue(PermissionQueue.answersPendingQuestion(event(.postToolUseFailure, tool: "AskUserQuestion")))
+        XCTAssertFalse(PermissionQueue.answersPendingQuestion(event(.preToolUse, tool: "AskUserQuestion")))
+        XCTAssertFalse(PermissionQueue.answersPendingQuestion(event(.permissionRequest, tool: "AskUserQuestion")))
+        XCTAssertFalse(PermissionQueue.answersPendingQuestion(event(.postToolUse, tool: "Bash")))
+        XCTAssertFalse(PermissionQueue.answersPendingQuestion(event(.postToolUse, tool: nil)))
+    }
 }

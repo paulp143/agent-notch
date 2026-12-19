@@ -73,15 +73,18 @@ public struct AgentSessionStore: Equatable, Sendable {
             return Effect(createIfMissing: true, state: .working, lastAction: toolAction(event))
         case .postToolUse:
             if isOtherToolWhileWaiting(event, existing: existing) { return nil }
+            // Leaving a permission prompt or question: replace "Needs permission" / "Asks a question".
+            let refreshesAction = existing == nil || existing?.state == .waitingForInput
             return Effect(createIfMissing: true, state: .working,
-                          lastAction: existing == nil ? toolAction(event) : nil)
+                          lastAction: refreshesAction ? toolAction(event) : nil)
         case .postToolUseFailure:
             if isOtherToolWhileWaiting(event, existing: existing) { return nil }
             return Effect(createIfMissing: true, state: .working,
                           lastAction: "\(event.toolName ?? "Tool") failed")
         case .permissionRequest:
-            return Effect(createIfMissing: true, state: .waitingForInput,
-                          lastAction: "Needs permission: \(event.toolName ?? "tool")")
+            let action = event.toolName == AgentQuestionParser.toolName
+                ? "Asks a question" : "Needs permission: \(event.toolName ?? "tool")"
+            return Effect(createIfMissing: true, state: .waitingForInput, lastAction: action)
         case .notification:
             guard let type = event.notificationType, waitingNotificationTypes.contains(type) else { return nil }
             return Effect(createIfMissing: true, state: .waitingForInput, lastAction: event.message ?? "Needs input")

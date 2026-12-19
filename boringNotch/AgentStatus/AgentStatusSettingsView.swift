@@ -48,6 +48,9 @@ struct AgentStatusSettings: View {
                 Defaults.Toggle(key: .agentPermissionsEnabled) {
                     Text("Answer permission requests in the notch")
                 }
+                Defaults.Toggle(key: .agentQuestionsEnabled) {
+                    Text("Answer Claude's questions in the notch")
+                }
                 Picker("Wait for an answer", selection: $permissionTimeout) {
                     ForEach(PermissionHookScript.timeoutOptions, id: \.self) { seconds in
                         Text(Self.timeoutLabel(seconds)).tag(seconds)
@@ -62,7 +65,7 @@ struct AgentStatusSettings: View {
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("Without an answer in time, or when Agent Notch is not running, Claude Code asks in the terminal as usual. After changing the wait time, click Install hooks again and restart running Claude Code sessions. Questions (AskUserQuestion) and plan approvals (ExitPlanMode) are always answered in the terminal.")
+                Text("Without an answer in time, or when Agent Notch is not running, Claude Code asks in the terminal as usual. After changing the wait time, click Install hooks again and restart running Claude Code sessions. Questions (AskUserQuestion) need both switches on; long or unusual questions and plan approvals (ExitPlanMode) are always answered in the terminal. Choose a longer wait time if you need more time to answer questions.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
