@@ -30,7 +30,7 @@ struct DynamicNotchApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("boring.notch", systemImage: "sparkle", isInserted: $showMenuBarIcon) {
+        MenuBarExtra("Agent Notch", systemImage: "apple.terminal", isInserted: $showMenuBarIcon) {
             Button("Settings") {
                 DispatchQueue.main.async {
                     SettingsWindowController.shared.showWindow()
@@ -39,7 +39,7 @@ struct DynamicNotchApp: App {
             .keyboardShortcut(KeyEquivalent(","), modifiers: .command)
             // CheckForUpdatesView removed until #22 (own update feed).
             Divider()
-            Button("Restart Boring Notch") {
+            Button("Restart Agent Notch") {
                 ApplicationRelauncher.restart()
             }
             Button("Quit", role: .destructive) {
