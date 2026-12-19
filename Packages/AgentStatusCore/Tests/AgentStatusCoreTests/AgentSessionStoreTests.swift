@@ -226,4 +226,64 @@ final class AgentSessionStoreTests: XCTestCase {
         store.removeAll()
         XCTAssertTrue(store.sessions.isEmpty)
     }
+
+    func testParallelToolDoesNotHidePermissionPrompt() {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse, tool: "Read"), at: t0)
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        store.apply(ev(.postToolUse, tool: "Read"), at: t0 + 1)
+        XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
+        XCTAssertEqual(store.sessions["s1"]?.lastEventAt, t0 + 1)
+        store.apply(ev(.postToolUseFailure, tool: "Grep"), at: t0 + 2)
+        XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
+        store.apply(ev(.postToolUse, tool: "Bash"), at: t0 + 3)
+        XCTAssertEqual(store.sessions["s1"]?.state, .working)
+        XCTAssertNil(store.sessions["s1"]?.pendingPermissionTool)
+    }
+
+    func testPermissionNotificationKeepsPendingTool() {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        store.apply(ev(.notification, type: "permission_prompt", message: "Claude needs your permission"), at: t0 + 6)
+        XCTAssertEqual(store.sessions["s1"]?.pendingPermissionTool, "Bash")
+        store.apply(ev(.postToolUse, tool: "Read"), at: t0 + 7)
+        XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
+    }
+
+    func testPreToolUseAfterPermissionResumesWorking() {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        store.apply(ev(.preToolUse, tool: "Edit"), at: t0 + 1)
+        XCTAssertEqual(store.sessions["s1"]?.state, .working)
+    }
+
+    func testNoZombieAfterSessionEnd() {
+        var store = AgentSessionStore()
+        store.apply(ev(.userPromptSubmit), at: t0)
+        store.apply(ev(.sessionEnd), at: t0 + 1)
+        XCTAssertNil(store.apply(ev(.stop), at: t0 + 2))
+        XCTAssertNil(store.apply(ev(.postToolUse, tool: "Bash"), at: t0 + 2))
+        XCTAssertNil(store.apply(ev(.notification, type: "permission_prompt"), at: t0 + 2))
+        XCTAssertTrue(store.sessions.isEmpty)
+    }
+
+    func testSessionStartRevivesEndedSession() {
+        var store = AgentSessionStore()
+        store.apply(ev(.userPromptSubmit), at: t0)
+        store.apply(ev(.sessionEnd), at: t0 + 1)
+        store.apply(ev(.sessionStart, source: "resume"), at: t0 + 2)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Session resumed")
+        store.apply(ev(.userPromptSubmit), at: t0 + 3)
+        XCTAssertEqual(store.sessions["s1"]?.state, .working)
+    }
+
+    func testEndedSessionsPrunedOnExpire() {
+        var store = AgentSessionStore()
+        store.apply(ev(.sessionEnd), at: t0)
+        XCTAssertNotNil(store.endedSessions["s1"])
+        store.expire(at: t0 + 1801)
+        XCTAssertTrue(store.endedSessions.isEmpty)
+        store.apply(ev(.stop), at: t0 + 1802)
+        XCTAssertEqual(store.sessions["s1"]?.state, .done)
+    }
 }

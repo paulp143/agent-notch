@@ -58,9 +58,24 @@ public enum ClaudeSettingsHooks {
     static func isOwnHandler(_ handler: Any) -> Bool {
         guard let dict = handler as? [String: Any],
               dict["type"] as? String == "command",
-              let command = dict["command"] as? String
+              let command = dict["command"] as? String,
+              let path = unquotedScriptPath(command)
         else { return false }
-        return command.contains(marker)
+        return URL(fileURLWithPath: path).lastPathComponent == marker
+    }
+
+    /// Our command is exactly one single-quoted path (see `command(forScriptPath:)`).
+    /// Returns the unquoted path, or nil for anything else (e.g. foreign commands that only mention the marker).
+    static func unquotedScriptPath(_ command: String) -> String? {
+        guard command.count >= 2, command.hasPrefix("'"), command.hasSuffix("'") else { return nil }
+        let inner = String(command.dropFirst().dropLast())
+        let path = inner.replacingOccurrences(of: #"'\''"#, with: "'")
+        guard shellSingleQuotedRoundTrips(path, command) else { return nil }
+        return path
+    }
+
+    static func shellSingleQuotedRoundTrips(_ path: String, _ command: String) -> Bool {
+        HookScript.shellSingleQuoted(path) == command
     }
 
     public static func uninstalling(from root: [String: Any]) throws -> [String: Any] {

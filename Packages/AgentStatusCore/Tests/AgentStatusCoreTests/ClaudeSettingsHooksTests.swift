@@ -109,4 +109,23 @@ final class ClaudeSettingsHooksTests: XCTestCase {
         XCTAssertEqual(data.last, 0x0A)
         XCTAssertNil(String(data: data, encoding: .utf8)?.range(of: "\\/"))
     }
+
+    func testForeignCommandMentioningMarkerIsKept() throws {
+        let foreignHandler: [String: Any] = ["type": "command", "command": "/usr/local/bin/wrap agent-notch-hook.sh --log"]
+        let quotedOther: [String: Any] = ["type": "command", "command": "'/x/not-agent-notch-hook.sh.bak'"]
+        let root: [String: Any] = ["hooks": ["Stop": [["hooks": [foreignHandler, quotedOther]]]]]
+        let installed = try ClaudeSettingsHooks.installing(into: root, command: cmd)
+        let restored = try ClaudeSettingsHooks.uninstalling(from: installed)
+        XCTAssertTrue(ClaudeSettingsHooks.isEqual(restored, root))
+        XCTAssertEqual(ClaudeSettingsHooks.status(of: root, command: cmd), .notInstalled)
+    }
+
+    func testOwnHandlerRecognizedExactly() {
+        XCTAssertTrue(ClaudeSettingsHooks.isOwnHandler(["type": "command", "command": cmd]))
+        XCTAssertTrue(ClaudeSettingsHooks.isOwnHandler(
+            ["type": "command", "command": ClaudeSettingsHooks.command(forScriptPath: "/old/it's here/agent-notch-hook.sh")]))
+        XCTAssertFalse(ClaudeSettingsHooks.isOwnHandler(["type": "command", "command": "agent-notch-hook.sh"]))
+        XCTAssertFalse(ClaudeSettingsHooks.isOwnHandler(["type": "command", "command": "'/a/agent-notch-hook.sh' extra"]))
+        XCTAssertFalse(ClaudeSettingsHooks.isOwnHandler(["type": "http", "command": cmd]))
+    }
 }

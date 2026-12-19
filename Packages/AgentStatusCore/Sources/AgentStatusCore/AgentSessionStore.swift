@@ -35,7 +35,11 @@ public struct AgentStateChange: Equatable, Sendable {
 
 public struct AgentSessionStore: Equatable, Sendable {
     public private(set) var sessions: [String: AgentSession] = [:]
+    /// Sessions that sent SessionEnd, with the time. Late events for them are ignored (no zombies);
+    /// only SessionStart (e.g. resume) brings a session back.
+    public private(set) var endedSessions: [String: Date] = [:]
     public let policy: AgentExpiryPolicy
+    static let maxEndedSessions = 256
 
     static let waitingNotificationTypes: Set<String> = [
         "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input",
@@ -68,9 +72,11 @@ public struct AgentSessionStore: Equatable, Sendable {
         case .preToolUse:
             return Effect(createIfMissing: true, state: .working, lastAction: toolAction(event))
         case .postToolUse:
+            if isOtherToolWhileWaiting(event, existing: existing) { return nil }
             return Effect(createIfMissing: true, state: .working,
                           lastAction: existing == nil ? toolAction(event) : nil)
         case .postToolUseFailure:
+            if isOtherToolWhileWaiting(event, existing: existing) { return nil }
             return Effect(createIfMissing: true, state: .working,
                           lastAction: "\(event.toolName ?? "Tool") failed")
         case .permissionRequest:
@@ -92,6 +98,15 @@ public struct AgentSessionStore: Equatable, Sendable {
         }
     }
 
+    /// A parallel tool finishing must not hide an open permission prompt for another tool.
+    static func isOtherToolWhileWaiting(_ event: HookEvent, existing: AgentSession?) -> Bool {
+        guard let existing, existing.state == .waitingForInput,
+              let pending = existing.pendingPermissionTool,
+              let tool = event.toolName
+        else { return false }
+        return tool != pending
+    }
+
     static func toolAction(_ event: HookEvent) -> String {
         switch (event.toolName, event.toolSummary) {
         case let (tool?, summary?): return "\(tool): \(summary)"
@@ -107,9 +122,15 @@ public struct AgentSessionStore: Equatable, Sendable {
         let existing = sessions[id]
 
         if event.kind == .sessionEnd {
+            rememberEnded(id, at: now)
             guard let existing else { return nil }
             sessions[id] = nil
             return AgentStateChange(sessionID: id, from: existing.state, to: nil)
+        }
+
+        if endedSessions[id] != nil {
+            guard event.kind == .sessionStart else { return nil }
+            endedSessions[id] = nil
         }
 
         guard let effect = Self.effect(for: event, existing: existing) else {
@@ -135,6 +156,11 @@ public struct AgentSessionStore: Equatable, Sendable {
         let oldState = existing?.state
         if let state = effect.state { session.state = state }
         if let action = effect.lastAction { session.lastAction = action }
+        if event.kind == .permissionRequest {
+            session.pendingPermissionTool = event.toolName
+        } else if session.state != .waitingForInput {
+            session.pendingPermissionTool = nil
+        }
         session.lastEventAt = now
         Self.refreshMetadata(&session, from: event)
         sessions[id] = session
@@ -149,6 +175,7 @@ public struct AgentSessionStore: Equatable, Sendable {
     @discardableResult
     public mutating func expire(at now: Date) -> [AgentStateChange] {
         var changes: [AgentStateChange] = []
+        endedSessions = endedSessions.filter { now.timeIntervalSince($0.value) <= policy.doneRemoveAfter }
         for id in sessions.keys.sorted() {
             guard var session = sessions[id] else { continue }
             let idle = now.timeIntervalSince(session.lastEventAt)
@@ -173,6 +200,15 @@ public struct AgentSessionStore: Equatable, Sendable {
 
     public mutating func removeAll() {
         sessions.removeAll()
+        endedSessions.removeAll()
+    }
+
+    mutating func rememberEnded(_ id: String, at now: Date) {
+        endedSessions[id] = now
+        while endedSessions.count > Self.maxEndedSessions {
+            guard let oldest = endedSessions.min(by: { $0.value < $1.value }) else { return }
+            endedSessions[oldest.key] = nil
+        }
     }
 
     /// Order: waitingForInput, working, done; within each lastEventAt descending, then id ascending.

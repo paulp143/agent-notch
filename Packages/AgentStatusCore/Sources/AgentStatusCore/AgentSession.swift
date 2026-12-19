@@ -15,6 +15,8 @@ public struct AgentSession: Identifiable, Equatable, Sendable {
     public var startedAt: Date
     public var lastEventAt: Date
     public var terminalBundleID: String?
+    /// Tool of the open PermissionRequest; PostToolUse of other (parallel) tools keeps the session waiting.
+    public var pendingPermissionTool: String?
 
     public init(
         id: String,
