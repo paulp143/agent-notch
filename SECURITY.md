@@ -2,10 +2,12 @@
 
 ## Reporting a Vulnerability
 
-The Bored Team and community take security bugs in Boring Notch seriously. We appreciate your efforts to responsibly disclose your findings, and will make every effort to acknowledge your contributions.
+Security bugs in Agent Notch are taken seriously. Thank you for disclosing your findings responsibly.
 
-To report a security issue, please use the GitHub Security Advisory ["Report a Vulnerability"](https://github.com/TheBoredTeam/boring.notch/security/advisories/new) tab.
+To report a security issue, please use the GitHub Security Advisory ["Report a Vulnerability"](https://github.com/paulp143/agent-notch/security/advisories/new) tab. Please do not open a public issue for security problems.
 
-The Bored Team will send a response indicating the next steps in handling your report. After the initial reply to your report, we will keep you informed of the progress towards a fix and full announcement, and may ask for additional information or guidance.
+You will get a response with the next steps for your report. After the first reply, you will be kept informed about the progress towards a fix and may be asked for more information.
+
+Agent Notch is a fork of [boring.notch](https://github.com/TheBoredTeam/boring.notch). If the issue also affects boring.notch, please report it to the boring.notch maintainers as well.
 
 Report security bugs in third-party dependencies to the person or team maintaining the package or dependency.

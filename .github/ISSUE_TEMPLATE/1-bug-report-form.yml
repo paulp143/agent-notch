@@ -30,12 +30,12 @@ body:
   - type: input
     id: version
     attributes:
-      label: Boring Notch Version
+      label: Agent Notch Version
       description: >-
-        What version of our software are you running? (Go to ✦ in the menu bar >
-        Settings > About). The "Report a Bug" button in the About pane prefills
-        the exact version, build number, and update channel.
-      placeholder: "v2.7.3 (build 274, beta channel)"
+        What version of Agent Notch are you running? (Click the terminal icon in
+        the menu bar > Settings > About). If you built it yourself, add the
+        commit hash.
+      placeholder: "v2.7.3 (271), commit abc1234"
     validations:
       required: true
   - type: input
@@ -51,7 +51,7 @@ body:
       label: Music Source? (If relevant)
       description: >-
         If this issue is related to music, what music source did you select in
-        Boring Notch settings?
+        Agent Notch settings?
       options:
         - Now Playing
         - Apple Music
