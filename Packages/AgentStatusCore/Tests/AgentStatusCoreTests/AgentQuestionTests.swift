@@ -225,4 +225,125 @@ final class AgentQuestionTests: XCTestCase {
         XCTAssertNotNil(request.questionSet)
         XCTAssertFalse(request.mustAnswerInTerminal)
     }
+
+    // MARK: - Review follow-ups (PR #33)
+
+    private func question(_ q: String = "Q?", header: String? = nil, multiSelect: Bool = false,
+                          labels: [String] = ["A", "B"], description: String? = nil, preview: String? = nil) -> String {
+        var entry: [String: Any] = ["question": q, "multiSelect": multiSelect]
+        if let header { entry["header"] = header }
+        entry["options"] = labels.enumerated().map { index, label -> [String: Any] in
+            var option: [String: Any] = ["label": label]
+            if index == 0, let description { option["description"] = description }
+            if index == 0, let preview { option["preview"] = preview }
+            return option
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["questions": [entry]]),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return text
+    }
+
+    func testHiddenCharacterInAnySingleFieldSetsFlag() throws {
+        let cases = [
+            question("Q\u{202E}?"),
+            question(header: "H\u{202E}"),
+            question(labels: ["A\u{202E}", "B"]),
+            question(description: "d\u{202E}"),
+        ]
+        for json in cases {
+            XCTAssertEqual(try XCTUnwrap(parseSet(json), json).hasHiddenCharacters, true, json)
+        }
+        XCTAssertEqual(try XCTUnwrap(parseSet(input(Self.color))).hasHiddenCharacters, false)
+        XCTAssertEqual(try XCTUnwrap(parseSet(question("Line one\nline\ttwo?"))).hasHiddenCharacters, false)
+    }
+
+    func testExtraOrNoAnswersGiveNil() throws {
+        let set = try XCTUnwrap(parseSet(input(Self.color)))
+        XCTAssertNil(set.updatedInput(answers: [sel(0), sel(1)]))
+        XCTAssertFalse(set.isComplete([sel(0), sel(1)]))
+        XCTAssertNil(set.updatedInput(answers: []))
+    }
+
+    func testMultiSelectLabelContainingSeparatorIsRejected() throws {
+        XCTAssertNil(parseSet(question(multiSelect: true, labels: ["Red, dark", "Blue"])))
+        let single = try XCTUnwrap(parseSet(question(multiSelect: false, labels: ["Red, dark", "Blue"])))
+        XCTAssertEqual(answers(single.updatedInput(answers: [sel(0)])), ["Q?": "Red, dark"])
+    }
+
+    func testLabelWithLineBreakIsRejected() {
+        XCTAssertNil(parseSet(question(labels: ["Keep\nDelete", "B"])))
+        XCTAssertNil(parseSet(question(labels: ["Keep\rDelete", "B"])))
+        XCTAssertNil(parseSet(question(labels: ["Keep\tDelete", "B"])))
+        XCTAssertNil(parseSet(question(labels: ["Keep\u{2028}Delete", "B"])))
+        XCTAssertNil(parseSet(question(labels: ["Keep\u{2029}Delete", "B"])))
+    }
+
+    func testUnusableHeaderIsDropped() throws {
+        XCTAssertNil(try XCTUnwrap(parseSet(question(header: "Two\nlines"))).questions[0].displayHeader)
+        XCTAssertNil(try XCTUnwrap(parseSet(question(header: String(repeating: "h", count: 201)))).questions[0].displayHeader)
+        XCTAssertEqual(try XCTUnwrap(parseSet(question(header: String(repeating: "h", count: 40)))).questions[0].displayHeader,
+                       String(repeating: "h", count: 40))
+    }
+
+    func testExcessiveCombiningMarksAreRejected() throws {
+        let zalgo = "A" + String(repeating: "\u{0301}", count: 9)
+        XCTAssertNil(parseSet(question(labels: [zalgo, "B"])))
+        XCTAssertNil(parseSet(question(zalgo + "?")))
+        XCTAssertNil(parseSet(question(description: zalgo)))
+        XCTAssertNil(try XCTUnwrap(parseSet(question(header: zalgo))).questions[0].displayHeader)
+        let accented = "Cafe\u{0301} " + "A" + String(repeating: "\u{0301}", count: 8)
+        XCTAssertNotNil(parseSet(question(labels: [accented, "B"])))
+    }
+
+    func testMultiSelectMustBeABoolean() {
+        XCTAssertNil(parseSet(#"{"questions":[{"question":"Q?","multiSelect":1,"options":[{"label":"A"},{"label":"B"}]}]}"#))
+        XCTAssertNil(parseSet(#"{"questions":[{"question":"Q?","multiSelect":0,"options":[{"label":"A"},{"label":"B"}]}]}"#))
+        XCTAssertEqual(parseSet(#"{"questions":[{"question":"Q?","multiSelect":null,"options":[{"label":"A"},{"label":"B"}]}]}"#)?
+            .questions[0].multiSelect, false)
+        XCTAssertEqual(parseSet(#"{"questions":[{"question":"Q?","multiSelect":true,"options":[{"label":"A"},{"label":"B"}]}]}"#)?
+            .questions[0].multiSelect, true)
+    }
+
+    func testLimitsAreInclusive() {
+        XCTAssertNotNil(parseSet(question(String(repeating: "q", count: 1000))))
+        XCTAssertNotNil(parseSet(question(labels: [String(repeating: "l", count: 200), "B"])))
+        XCTAssertNotNil(parseSet(question(description: String(repeating: "d", count: 1000))))
+        XCTAssertNotNil(parseSet(question(preview: String(repeating: "p", count: 250_000))))
+    }
+
+    func testMoreInvalidInputsAreRejected() {
+        let cases = [
+            #"{"questions":["x"]}"#,
+            #"{"questions":[{"question":"Q?"}]}"#,
+            #"{"questions":[{"question":"Q?","options":"A"}]}"#,
+            #"{"questions":[{"question":"Q?","options":[{"label":"  "},{"label":"B"}]}]}"#,
+        ]
+        for json in cases { XCTAssertNil(parseSet(json), json) }
+    }
+
+    func testBlankOtherText() throws {
+        let color = try XCTUnwrap(parseSet(input(Self.color))?.questions.first)
+        let colorSet = try XCTUnwrap(parseSet(input(Self.color)))
+        XCTAssertEqual(colorSet.value(of: AgentQuestionAnswer(selected: [0], otherText: "  "), for: color), "Red")
+        let fruitsSet = try XCTUnwrap(parseSet(input(Self.fruits)))
+        let fruits = try XCTUnwrap(fruitsSet.questions.first)
+        XCTAssertNil(fruitsSet.value(of: other("  \n "), for: fruits))
+        XCTAssertNotNil(colorSet.value(of: other("  " + String(repeating: "a", count: 2000) + "  "), for: color))
+    }
+
+    func testQuestionTextKeptExactlyAsKey() throws {
+        let set = try XCTUnwrap(parseSet(question(" Which color? ")))
+        XCTAssertEqual(answers(set.updatedInput(answers: [sel(1)])), [" Which color? ": "B"])
+    }
+
+    func testQuestionsSettingOnlyAffectsQuestions() throws {
+        let ask = try parseRequest(input: input(Self.color))
+        XCTAssertTrue(ask.isShownInNotch(questionsEnabled: true))
+        XCTAssertFalse(ask.isShownInNotch(questionsEnabled: false))
+        let bash = try parseRequest(tool: "Bash", input: #"{"command":"ls"}"#)
+        XCTAssertTrue(bash.isShownInNotch(questionsEnabled: false))
+        let invalid = try parseRequest(input: "{}")
+        XCTAssertFalse(invalid.isShownInNotch(questionsEnabled: true))
+    }
 }

@@ -105,6 +105,11 @@ public struct PermissionRequest: Identifiable, Equatable, Sendable {
         if toolName == AgentQuestionParser.toolName { return questionSet == nil }
         return !Self.isDecidable(toolName: toolName) || detail.isTruncated
     }
+
+    /// True when the notch may show this request. Questions also need their own setting.
+    public func isShownInNotch(questionsEnabled: Bool) -> Bool {
+        !mustAnswerInTerminal && (questionSet == nil || questionsEnabled)
+    }
 }
 
 public enum PermissionRequestParser {

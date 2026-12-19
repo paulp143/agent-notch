@@ -131,5 +131,6 @@ final class PermissionResponseTests: XCTestCase {
         XCTAssertEqual(decision["behavior"] as? String, "allow")
         let updated = try XCTUnwrap(decision["updatedInput"] as? [String: Any])
         XCTAssertEqual(updated["answers"] as? [String: String], ["Which color?": "Blue"])
+        XCTAssertEqual((updated["questions"] as? [Any])?.count, 1)
     }
 }

@@ -77,6 +77,8 @@ final class AgentSessionStoreTests: XCTestCase {
         store.apply(ev(.permissionRequest, tool: "AskUserQuestion"), at: t0)
         store.apply(ev(.postToolUse, tool: "AskUserQuestion"), at: t0.addingTimeInterval(1))
         XCTAssertEqual(store.sessions["s1"]?.state, .working)
+        XCTAssertNotEqual(store.sessions["s1"]?.lastAction, "Asks a question")
+        XCTAssertNil(store.sessions["s1"]?.pendingPermissionTool)
     }
 
     func testNotificationPermissionPromptWaiting() {

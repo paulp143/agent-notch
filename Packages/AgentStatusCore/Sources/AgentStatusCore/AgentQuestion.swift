@@ -125,6 +125,10 @@ public enum AgentQuestionParser {
     static let optionCountRange = 2...4
     static let maxQuestionCharacters = 1000
     static let maxHeaderCharacters = 40
+    /// Longer headers are not shown at all (they are clipped to maxHeaderCharacters for display).
+    static let maxHeaderInputCharacters = 200
+    /// More combining marks on one character than this can draw over the buttons ("Zalgo").
+    static let maxCombiningMarksPerCharacter = 8
     static let maxLabelCharacters = 200
     static let maxDescriptionCharacters = 1000
     static let maxInputBytes = 256 * 1024
@@ -150,19 +154,25 @@ public enum AgentQuestionParser {
             else { return nil }
             var multiSelect = false
             if let flag = entry["multiSelect"], !(flag is NSNull) {
-                guard let value = flag as? Bool else { return nil }
-                multiSelect = value
+                // Only a real JSON boolean; NSNumber(1) would otherwise bridge to true.
+                guard let number = flag as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+                multiSelect = number.boolValue
             }
             var options: [AgentQuestionOption] = []
             var labels = Set<String>()
             for rawOption in rawOptions {
                 guard let option = rawOption as? [String: Any],
                       let label = visibleText(option["label"], limit: maxLabelCharacters),
+                      isSingleLine(label),
+                      // "A, B" could not be told apart from choosing A and B.
+                      !(multiSelect && label.contains(multiSelectSeparator)),
                       labels.insert(label).inserted
                 else { return nil }
                 var description: String?
                 if let value = option["description"], !(value is NSNull) {
-                    guard let text = value as? String, text.count <= maxDescriptionCharacters else { return nil }
+                    guard let text = value as? String, text.count <= maxDescriptionCharacters,
+                          !hasExcessiveCombiningMarks(text)
+                    else { return nil }
                     description = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
                 }
                 let hasPreview = (option["preview"] as? String).map { !$0.isEmpty } ?? false
@@ -175,7 +185,10 @@ public enum AgentQuestionParser {
                                                    hasPreview: hasPreview))
             }
             let maskedText = PermissionRequestParser.maskHiddenCharacters(text)
-            let maskedHeader = visibleText(entry["header"], limit: Int.max).map(PermissionRequestParser.maskHiddenCharacters)
+            // An unusable header is dropped, not rejected: it is only a label above the question.
+            let maskedHeader = visibleText(entry["header"], limit: maxHeaderInputCharacters)
+                .flatMap { isSingleLine($0) ? $0 : nil }
+                .map(PermissionRequestParser.maskHiddenCharacters)
             hidden = hidden || maskedText.changed || (maskedHeader?.changed ?? false)
             questions.append(AgentQuestion(
                 id: index,
@@ -193,8 +206,28 @@ public enum AgentQuestionParser {
     /// A string with visible content within the limit, returned unchanged (answer keys must match exactly).
     static func visibleText(_ value: Any?, limit: Int) -> String? {
         guard let text = value as? String, text.count <= limit,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !hasExcessiveCombiningMarks(text)
         else { return nil }
         return text
+    }
+
+    /// Labels and headers must stay on one line, so one option cannot look like two.
+    static func isSingleLine(_ text: String) -> Bool {
+        !text.unicodeScalars.contains { scalar in
+            scalar == "\n" || scalar == "\r" || scalar == "\t"
+                || scalar.properties.generalCategory == .lineSeparator
+                || scalar.properties.generalCategory == .paragraphSeparator
+        }
+    }
+
+    /// True when a single character carries more than maxCombiningMarksPerCharacter marks.
+    static func hasExcessiveCombiningMarks(_ text: String) -> Bool {
+        text.contains { character in
+            character.unicodeScalars.filter { scalar in
+                let category = scalar.properties.generalCategory
+                return category == .nonspacingMark || category == .enclosingMark
+            }.count > maxCombiningMarksPerCharacter
+        }
     }
 }
