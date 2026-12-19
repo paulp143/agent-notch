@@ -48,6 +48,10 @@ jobs:
           sudo xcode-select -s "$XCODE_PATH"
           xcodebuild -version
 
+      - name: Test AgentStatusCore
+        if: matrix.configuration == 'Debug'
+        run: swift test --package-path Packages/AgentStatusCore
+
       - name: Cache Swift packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

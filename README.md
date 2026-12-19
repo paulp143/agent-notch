@@ -49,6 +49,12 @@ xcodebuild build -project boringNotch.xcodeproj -scheme boringNotch -configurati
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 ```
 
+Run the unit tests of the agent status core (no Xcode project needed):
+
+```bash
+swift test --package-path Packages/AgentStatusCore
+```
+
 ## Origin and license
 
 Agent Notch is based on [boring.notch](https://github.com/TheBoredTeam/boring.notch) by [TheBoredTeam](https://github.com/TheBoredTeam) and its contributors. Like the original, it is licensed under the [GNU General Public License v3.0](LICENSE) and comes without any warranty.
