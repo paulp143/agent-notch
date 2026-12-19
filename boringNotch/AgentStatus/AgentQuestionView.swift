@@ -95,6 +95,12 @@ struct AgentQuestionView: View {
                 .foregroundStyle(.gray)
                 .lineLimit(1)
             Spacer(minLength: 8)
+            if let question = current {
+                Text(question.multiSelect ? "Choose one or more" : "Choose one")
+                    .font(.caption2)
+                    .foregroundStyle(.gray)
+                    .lineLimit(1)
+            }
             if total > 1 {
                 Text("1 of \(total)")
                     .font(.caption.monospacedDigit())
@@ -106,7 +112,7 @@ struct AgentQuestionView: View {
 
     private func content(_ question: AgentQuestion) -> some View {
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 if questionSet.hasHiddenCharacters {
                     Text("Contains hidden or control characters, shown as ⟨U+…⟩. Check carefully.")
                         .font(.caption2)
@@ -117,11 +123,11 @@ struct AgentQuestionView: View {
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(question.multiSelect ? "Choose one or more" : "Choose one")
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
-                ForEach(question.options.indices, id: \.self) { index in
-                    optionRow(question, index: index)
+                // Two columns: the open notch is wide but only about 190 pt high.
+                LazyVGrid(columns: optionColumns, alignment: .leading, spacing: 3) {
+                    ForEach(question.options.indices, id: \.self) { index in
+                        optionRow(question, index: index)
+                    }
                 }
                 otherRow(question)
                 if questionSet.hasPreviews {
@@ -130,11 +136,17 @@ struct AgentQuestionView: View {
                         .foregroundStyle(.gray)
                 }
             }
-            .padding(6)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.06)))
     }
+
+    private let optionColumns = [
+        GridItem(.flexible(), spacing: 8, alignment: .topLeading),
+        GridItem(.flexible(), spacing: 8, alignment: .topLeading),
+    ]
 
     private func optionRow(_ question: AgentQuestion, index: Int) -> some View {
         let option = question.options[index]
@@ -157,10 +169,13 @@ struct AgentQuestionView: View {
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
                     if let description = option.displayDescription {
+                        // One line keeps all options visible; the full text is in the tooltip.
                         Text(description)
                             .font(.caption2)
                             .foregroundStyle(.gray)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(description)
                     }
                 }
                 Spacer(minLength: 0)
