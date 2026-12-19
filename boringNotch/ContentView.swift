@@ -530,7 +530,9 @@ struct ContentView: View {
     // MARK: - Hover Management
 
     private func handleHover(_ hovering: Bool) {
-        if coordinator.firstLaunch { return }
+        // Agent Notch: block hover only during the intro animation, so the notch
+        // still opens on hover if onboarding was never completed.
+        if coordinator.helloAnimationRunning { return }
         hoverTask?.cancel()
         
         if hovering {
