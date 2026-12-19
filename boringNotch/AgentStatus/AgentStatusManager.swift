@@ -162,6 +162,10 @@ final class AgentStatusManager: ObservableObject {
         finishedFlashUntil = nil
         store.removeAll()
         publish()
+        // The Agents tab disappears when the feature is off; do not leave the open notch stuck on it.
+        if BoringViewCoordinator.shared.currentView == .agents {
+            BoringViewCoordinator.shared.currentView = .home
+        }
     }
 
     private func expireNow() {
@@ -179,10 +183,13 @@ final class AgentStatusManager: ObservableObject {
         }
     }
 
+    /// Assigns only on change, so views observing the manager do not re-render on every hook event.
     private func publish() {
-        sessions = store.sortedSessions
+        let newSessions = store.sortedSessions
+        if newSessions != sessions { sessions = newSessions }
         let flash = (finishedFlashUntil ?? .distantPast) > Date()
-        closedIndicator = store.closedIndicator(showFinishedFlash: flash)
+        let newIndicator = store.closedIndicator(showFinishedFlash: flash)
+        if newIndicator != closedIndicator { closedIndicator = newIndicator }
     }
 
     private static func describe(_ error: Error) -> String {

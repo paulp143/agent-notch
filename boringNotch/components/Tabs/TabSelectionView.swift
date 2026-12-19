@@ -24,13 +24,15 @@ let tabs = [
 struct TabSelectionView: View {
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @Namespace var animation
+    @Default(.boringShelf) private var boringShelf
+    @Default(.agentStatusEnabled) private var agentStatusEnabled
 
     private var visibleTabs: [TabModel] {
         tabs.filter { tab in
             switch tab.view {
             case .home: return true
-            case .shelf: return Defaults[.boringShelf]
-            case .agents: return Defaults[.agentStatusEnabled]
+            case .shelf: return boringShelf
+            case .agents: return agentStatusEnabled
             }
         }
     }
