@@ -4,6 +4,7 @@
 //
 //  Receives Claude Code hook events and publishes session state for the notch (#5).
 //  Phase 3 (#11): permission requests answered from the notch.
+//  Phase 4 (#15): Claude's questions (AskUserQuestion) answered from the notch.
 //
 
 import AgentStatusCore
@@ -152,6 +153,17 @@ final class AgentStatusManager: ObservableObject {
         publish()
     }
 
+    /// Sends the answers of an AskUserQuestion request. Anything incomplete goes to the terminal instead.
+    func answerQuestions(_ id: UUID, _ answers: [AgentQuestionAnswer]) {
+        guard let questionSet = permissionQueue.items.first(where: { $0.id == id })?.questionSet,
+              let input = questionSet.updatedInput(answers: answers)
+        else {
+            answerInTerminal(id)
+            return
+        }
+        decide(id, .allowWithInput(input))
+    }
+
     func replyChannelClosed(_ id: UUID) {
         let hadChannel = replyChannels.removeValue(forKey: id) != nil
         guard hadChannel || permissionQueue.contains(id) else { return }
@@ -257,6 +269,7 @@ final class AgentStatusManager: ObservableObject {
         guard let request, Defaults[.agentPermissionsEnabled], channel.isOpen,
               !Self.isScreenLocked,
               !request.mustAnswerInTerminal,
+              request.questionSet == nil || Defaults[.agentQuestionsEnabled],
               permissionQueue.enqueue(request)
         else {
             channel.cancel()
