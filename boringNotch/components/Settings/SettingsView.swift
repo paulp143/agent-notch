@@ -865,7 +865,7 @@ struct About: View {
                     Text("Version info")
                 }
 
-                UpdaterSettingsView(updater: updaterController.updater)
+                // UpdaterSettingsView removed until #22 (own update feed).
 
                 HStack(spacing: 30) {
                     Spacer(minLength: 0)
@@ -898,13 +898,13 @@ struct About: View {
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .toolbar {
-            //            Button("Welcome window") {
-            //                openWindow(id: "onboarding")
-            //            }
-            //            .controlSize(.extraLarge)
-            CheckForUpdatesView(updater: updaterController.updater)
-        }
+        // Toolbar with CheckForUpdatesView removed until #22 (own update feed).
+        // .toolbar {
+        //            Button("Welcome window") {
+        //                openWindow(id: "onboarding")
+        //            }
+        //            .controlSize(.extraLarge)
+        // }
         .navigationTitle("About")
     }
 }
