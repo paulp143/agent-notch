@@ -8,6 +8,7 @@ final class AgentPathsTests: XCTestCase {
         let paths = AgentPaths.standard(homeDirectory: home)
         XCTAssertEqual(paths.socketURL.path, "/Users/tester/Library/Application Support/AgentNotch/agent.sock")
         XCTAssertEqual(paths.hookScriptURL.lastPathComponent, "agent-notch-hook.sh")
+        XCTAssertEqual(paths.permissionHookScriptURL.lastPathComponent, "agent-notch-permission-hook.sh")
         XCTAssertTrue(paths.socketPathFitsSunPath)
     }
 

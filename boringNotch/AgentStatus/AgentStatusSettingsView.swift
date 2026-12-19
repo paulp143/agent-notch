@@ -13,6 +13,7 @@ import SwiftUI
 struct AgentStatusSettings: View {
     @ObservedObject var manager = AgentStatusManager.shared
     @Default(.agentClaudeConfigDirOverride) var configOverride
+    @Default(.agentPermissionTimeout) var permissionTimeout
 
     private var hookStatusText: String {
         switch manager.hookStatus {
@@ -41,6 +42,29 @@ struct AgentStatusSettings: View {
                 }
             } header: {
                 Text("General")
+            }
+
+            Section {
+                Defaults.Toggle(key: .agentPermissionsEnabled) {
+                    Text("Answer permission requests in the notch")
+                }
+                Picker("Wait for an answer", selection: $permissionTimeout) {
+                    ForEach(PermissionHookScript.timeoutOptions, id: \.self) { seconds in
+                        Text(Self.timeoutLabel(seconds)).tag(seconds)
+                    }
+                }
+                Defaults.Toggle(key: .agentPermissionAutoOpen) {
+                    Text("Open the notch for new requests")
+                }
+                Defaults.Toggle(key: .agentPermissionSound) {
+                    Text("Play a sound for new requests")
+                }
+            } header: {
+                Text("Permissions")
+            } footer: {
+                Text("Without an answer in time, or when Agent Notch is not running, Claude Code asks in the terminal as usual. After changing the wait time, click Install hooks again and restart running Claude Code sessions. Questions (AskUserQuestion) and plan approvals (ExitPlanMode) are always answered in the terminal.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -94,5 +118,9 @@ struct AgentStatusSettings: View {
             configOverride = url.path
             manager.refreshHookStatus()
         }
+    }
+
+    static func timeoutLabel(_ seconds: Int) -> String {
+        seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min"
     }
 }

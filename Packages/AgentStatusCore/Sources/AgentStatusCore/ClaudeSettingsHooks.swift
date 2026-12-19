@@ -18,6 +18,27 @@ public enum HookInstallStatus: Equatable, Sendable {
 public enum ClaudeSettingsHooks {
     public static let marker = HookScript.fileName
     public static let timeoutSeconds = 5
+    /// Script names that identify Agent Notch handlers.
+    public static let ownScriptNames: Set<String> = [HookScript.fileName, PermissionHookScript.fileName]
+
+    /// Commands written into settings.json. PermissionRequest gets its own blocking handler (#12).
+    public struct Commands: Equatable, Sendable {
+        public let event: String
+        public let permission: String
+        public let permissionTimeout: Int
+
+        public init(event: String, permission: String, permissionTimeout: Int) {
+            self.event = event
+            self.permission = permission
+            self.permissionTimeout = PermissionHookScript.clampedTimeout(permissionTimeout)
+        }
+
+        func command(for kind: HookEventKind) -> String { kind == .permissionRequest ? permission : event }
+
+        func timeout(for kind: HookEventKind) -> Int {
+            kind == .permissionRequest ? permissionTimeout : ClaudeSettingsHooks.timeoutSeconds
+        }
+    }
 
     public static func command(forScriptPath path: String) -> String {
         HookScript.shellSingleQuoted(path)
@@ -61,7 +82,7 @@ public enum ClaudeSettingsHooks {
               let command = dict["command"] as? String,
               let path = unquotedScriptPath(command)
         else { return false }
-        return URL(fileURLWithPath: path).lastPathComponent == marker
+        return ownScriptNames.contains(URL(fileURLWithPath: path).lastPathComponent)
     }
 
     /// Our command is exactly one single-quoted path (see `command(forScriptPath:)`).
@@ -122,14 +143,16 @@ public enum ClaudeSettingsHooks {
 
     public static func installing(
         into root: [String: Any],
-        command: String,
+        commands: Commands,
         events: [HookEventKind] = HookEventKind.allCases
     ) throws -> [String: Any] {
         var result = try uninstalling(from: root)
         var hooks = (result["hooks"] as? [String: Any]) ?? [:]
         for event in events {
             var groups = (hooks[event.rawValue] as? [Any]) ?? []
-            let handler: [String: Any] = ["type": "command", "command": command, "timeout": timeoutSeconds]
+            let handler: [String: Any] = [
+                "type": "command", "command": commands.command(for: event), "timeout": commands.timeout(for: event),
+            ]
             groups.append(["hooks": [handler]] as [String: Any])
             hooks[event.rawValue] = groups
         }
@@ -137,9 +160,10 @@ public enum ClaudeSettingsHooks {
         return result
     }
 
+    /// installed = every event has exactly one own handler with the expected command and timeout.
     public static func status(
         of root: [String: Any],
-        command: String,
+        commands: Commands,
         events: [HookEventKind] = HookEventKind.allCases
     ) -> HookInstallStatus {
         guard let hooks = root["hooks"] as? [String: Any] else { return .notInstalled }
@@ -149,10 +173,13 @@ public enum ClaudeSettingsHooks {
         }
         guard foundOwn else { return .notInstalled }
         for event in events {
-            let exact = handlers(in: hooks[event.rawValue] as Any).contains { handler in
-                isOwnHandler(handler) && (handler as? [String: Any])?["command"] as? String == command
-            }
-            if !exact { return .outdated }
+            let own = handlers(in: hooks[event.rawValue] as Any)
+                .filter { isOwnHandler($0) }
+                .compactMap { $0 as? [String: Any] }
+            guard own.count == 1, let handler = own.first,
+                  handler["command"] as? String == commands.command(for: event),
+                  handler["timeout"] as? Int == commands.timeout(for: event)
+            else { return .outdated }
         }
         return .installed
     }

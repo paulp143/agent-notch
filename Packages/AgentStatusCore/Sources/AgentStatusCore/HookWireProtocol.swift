@@ -10,28 +10,18 @@ public enum HookWireError: Error, Equatable {
     case unsupportedEvent(String)
 }
 
-/// Wire format: "AGENTNOTCH/1 <bundleID|->\n<one-line JSON>\n"
+/// Wire format: "AGENTNOTCH/1|AGENTNOTCH/2 <bundleID|->\n<one-line JSON>\n" (2 = client waits for a reply)
 public enum HookWireProtocol {
     public static let magic = "AGENTNOTCH/1"
+    /// Version 2: the client keeps the connection open and waits for one reply (#12).
+    public static let replyMagic = "AGENTNOTCH/2"
     public static let maxHeaderBytes = 256
     public static let maxMessageBytes = 4 * 1024 * 1024
 
     public static func parse(_ data: Data) throws -> HookEvent {
-        guard data.count <= maxMessageBytes else { throw HookWireError.tooLarge }
-        guard let newline = data.firstIndex(of: 0x0A),
-              data.distance(from: data.startIndex, to: newline) <= maxHeaderBytes,
-              let header = String(data: data[data.startIndex..<newline], encoding: .utf8)
-        else { throw HookWireError.missingHeader }
-
-        let parts = header.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-        guard let first = parts.first, String(first) == magic else { throw HookWireError.badMagic }
-        var bundleID: String?
-        if parts.count == 2 {
-            let candidate = String(parts[1]).trimmingCharacters(in: .whitespaces)
-            if candidate != "-" && isValidBundleID(candidate) { bundleID = candidate }
-        }
-
-        let body = Data(data[data.index(after: newline)...])
+        let message = try split(data)
+        let bundleID = message.bundleID
+        let body = message.body
         let payload: ClaudeHookPayload
         do {
             payload = try JSONDecoder().decode(ClaudeHookPayload.self, from: body)
@@ -61,6 +51,31 @@ public enum HookWireProtocol {
             errorType: truncate(payload.error, to: 128),
             terminalBundleID: bundleID
         )
+    }
+
+    /// True when the header says the client waits for a reply (wire version 2).
+    public static func expectsReply(_ data: Data) -> Bool {
+        (try? split(data))?.magic == replyMagic
+    }
+
+    /// Splits "<magic> <bundle|->\n<body>" and validates size, header and magic (version 1 or 2).
+    static func split(_ data: Data) throws -> (magic: String, bundleID: String?, body: Data) {
+        guard data.count <= maxMessageBytes else { throw HookWireError.tooLarge }
+        guard let newline = data.firstIndex(of: 0x0A),
+              data.distance(from: data.startIndex, to: newline) <= maxHeaderBytes,
+              let header = String(data: data[data.startIndex..<newline], encoding: .utf8)
+        else { throw HookWireError.missingHeader }
+
+        let parts = header.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard let first = parts.first, String(first) == magic || String(first) == replyMagic else {
+            throw HookWireError.badMagic
+        }
+        var bundleID: String?
+        if parts.count == 2 {
+            let candidate = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            if candidate != "-" && isValidBundleID(candidate) { bundleID = candidate }
+        }
+        return (String(first), bundleID, Data(data[data.index(after: newline)...]))
     }
 
     /// True when the header line exists, the body ends with "\n" and the body is a JSON object.

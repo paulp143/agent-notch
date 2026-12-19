@@ -57,6 +57,139 @@ func sendRaw(_ data: Data, to path: String, closeEarly: Bool = false) -> Bool {
     return true
 }
 
+final class ChannelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedChannels: [AgentReplyChannel] = []
+    private var storedReasons: [AgentReplyChannel.CloseReason] = []
+    private var storedNilCount = 0
+    let gotChannel = XCTestExpectation(description: "channel")
+    let gotOneWay = XCTestExpectation(description: "one-way")
+    let gotClose = XCTestExpectation(description: "close")
+
+    init() {
+        for expectation in [gotChannel, gotOneWay, gotClose] { expectation.assertForOverFulfill = false }
+    }
+
+    func received(_ data: Data, _ channel: AgentReplyChannel?) {
+        lock.lock()
+        if let channel { storedChannels.append(channel) } else { storedNilCount += 1 }
+        lock.unlock()
+        if channel != nil { gotChannel.fulfill() } else { gotOneWay.fulfill() }
+    }
+
+    func closed(_ id: UUID, _ reason: AgentReplyChannel.CloseReason) {
+        lock.lock()
+        storedReasons.append(reason)
+        lock.unlock()
+        gotClose.fulfill()
+    }
+
+    var channels: [AgentReplyChannel] { lock.lock(); defer { lock.unlock() }; return storedChannels }
+    var reasons: [AgentReplyChannel.CloseReason] { lock.lock(); defer { lock.unlock() }; return storedReasons }
+    var nilCount: Int { lock.lock(); defer { lock.unlock() }; return storedNilCount }
+}
+
+func v2Message(_ session: String) -> Data {
+    Data("AGENTNOTCH/2 -\n{\"session_id\":\"\(session)\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}\n".utf8)
+}
+
+/// connect, send, shutdown(SHUT_WR), recv until EOF. Data() = closed without reply; nil = timeout or connect error.
+func sendAndReadReply(_ data: Data, to path: String, timeout: TimeInterval = 5) -> Data? {
+    guard var address = try? AgentSocketServer.makeAddress(path) else { return nil }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var one: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    let connected = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard connected == 0 else { return nil }
+    data.withUnsafeBytes { raw in
+        var offset = 0
+        while offset < raw.count {
+            let sent = send(fd, raw.baseAddress?.advanced(by: offset), raw.count - offset, 0)
+            if sent <= 0 { break }
+            offset += sent
+        }
+    }
+    shutdown(fd, SHUT_WR)
+    var result = Data()
+    var chunk = [UInt8](repeating: 0, count: 4096)
+    while true {
+        let count = chunk.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+        if count > 0 { result.append(contentsOf: chunk[0..<count]); continue }
+        if count == 0 { return result }
+        if errno == EINTR { continue }
+        return nil
+    }
+}
+
+func makeReplyServer(_ dir: URL, box: ChannelBox, replyTimeout: TimeInterval = 30,
+                     maxWaiting: Int = 32, maxConcurrent: Int = 8) throws -> AgentSocketServer {
+    let server = AgentSocketServer(
+        socketURL: dir.appendingPathComponent("agent.sock"),
+        maxConcurrentConnections: maxConcurrent,
+        replyTimeout: replyTimeout,
+        maxWaitingReplies: maxWaiting,
+        onMessage: { data, channel in box.received(data, channel) },
+        onReplyClosed: { id, reason in box.closed(id, reason) }
+    )
+    try server.start()
+    return server
+}
+
+/// Result of a client that runs `sendAndReadReply` on a background queue.
+final class ReplyBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedData: Data?
+    let done = XCTestExpectation(description: "client finished")
+
+    func finish(_ data: Data?) {
+        lock.lock()
+        storedData = data
+        lock.unlock()
+        done.fulfill()
+    }
+
+    var data: Data? { lock.lock(); defer { lock.unlock() }; return storedData }
+}
+
+func startClient(_ message: Data, path: String) -> ReplyBox {
+    let box = ReplyBox()
+    DispatchQueue.global().async { box.finish(sendAndReadReply(message, to: path)) }
+    return box
+}
+
+/// Connects, sends the message and closes only the write side. Returns the open descriptor (-1 on failure).
+func openHalfClosedClient(_ message: Data, path: String) -> Int32 {
+    guard var address = try? AgentSocketServer.makeAddress(path) else { return -1 }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return -1 }
+    var one: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    let connected = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard connected == 0 else { close(fd); return -1 }
+    message.withUnsafeBytes { raw in
+        var offset = 0
+        while offset < raw.count {
+            let sent = send(fd, raw.baseAddress?.advanced(by: offset), raw.count - offset, 0)
+            if sent <= 0 { break }
+            offset += sent
+        }
+    }
+    shutdown(fd, SHUT_WR)
+    return fd
+}
+
 final class AgentSocketServerTests: XCTestCase {
     func makeDir() throws -> URL {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ansc-\(UUID().uuidString.prefix(8))")
@@ -69,7 +202,7 @@ final class AgentSocketServerTests: XCTestCase {
     }
 
     func makeServer(_ dir: URL, inbox: Inbox? = nil) -> AgentSocketServer {
-        let server = AgentSocketServer(socketURL: dir.appendingPathComponent("agent.sock")) { data in
+        let server = AgentSocketServer(socketURL: dir.appendingPathComponent("agent.sock")) { data, _ in
             inbox?.add(data)
         }
         addTeardownBlock {
@@ -159,7 +292,7 @@ final class AgentSocketServerTests: XCTestCase {
     func testPathTooLong() throws {
         let dir = try makeDir()
         let longDir = dir.appendingPathComponent(String(repeating: "a", count: 120))
-        let server = AgentSocketServer(socketURL: longDir.appendingPathComponent("agent.sock")) { _ in }
+        let server = AgentSocketServer(socketURL: longDir.appendingPathComponent("agent.sock")) { _, _ in }
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         XCTAssertThrowsError(try server.start()) { error in
             XCTAssertEqual(error as? AgentSocketServer.ServerError, .pathTooLong)
@@ -185,6 +318,161 @@ final class AgentSocketServerTests: XCTestCase {
         let parsed = inbox.items.filter { (try? HookWireProtocol.parse($0)) != nil }
         XCTAssertEqual(parsed.count, 1)
         XCTAssertTrue(inbox.items.allSatisfy { $0.count <= HookWireProtocol.maxMessageBytes })
+    }
+
+    /// Starts a reply server in a temp directory; returns the socket path and the server.
+    func replyFixture(box: ChannelBox, replyTimeout: TimeInterval = 30, maxWaiting: Int = 32,
+                      maxConcurrent: Int = 8) throws -> (path: String, server: AgentSocketServer) {
+        let dir = try makeDir()
+        let server = try makeReplyServer(dir, box: box, replyTimeout: replyTimeout,
+                                         maxWaiting: maxWaiting, maxConcurrent: maxConcurrent)
+        addTeardownBlock {
+            server.stop()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return (dir.appendingPathComponent("agent.sock").path, server)
+    }
+
+    func testReplyReachesWaitingClient() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box)
+        let client = startClient(v2Message("r1"), path: path)
+        wait(for: [box.gotChannel], timeout: 5)
+        Thread.sleep(forTimeInterval: 1.5)
+        guard let channel = box.channels.first else {
+            XCTFail("no reply channel")
+            return
+        }
+        XCTAssertTrue(channel.isOpen)
+        XCTAssertTrue(box.reasons.isEmpty)
+        XCTAssertTrue(channel.reply(Data("{\"ok\":1}\n".utf8)))
+        wait(for: [client.done], timeout: 5)
+        XCTAssertEqual(client.data, Data("{\"ok\":1}\n".utf8))
+        wait(for: [box.gotClose], timeout: 5)
+        XCTAssertEqual(box.reasons, [.replied])
+    }
+
+    func testOneWayMessageGetsNoChannel() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box)
+        let client = startClient(Data("AGENTNOTCH/1 -\n{\"session_id\":\"x\",\"hook_event_name\":\"Stop\"}\n".utf8), path: path)
+        wait(for: [box.gotOneWay, client.done], timeout: 5)
+        XCTAssertEqual(box.nilCount, 1)
+        XCTAssertEqual(client.data, Data())
+    }
+
+    func testCancelClosesWithoutReply() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box)
+        let client = startClient(v2Message("c1"), path: path)
+        wait(for: [box.gotChannel], timeout: 5)
+        guard let channel = box.channels.first else {
+            XCTFail("no reply channel")
+            return
+        }
+        XCTAssertTrue(channel.cancel())
+        wait(for: [client.done], timeout: 5)
+        XCTAssertEqual(client.data, Data())
+        wait(for: [box.gotClose], timeout: 5)
+        XCTAssertEqual(box.reasons, [.cancelled])
+    }
+
+    func testReplyTimeout() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box, replyTimeout: 1)
+        let client = startClient(v2Message("t1"), path: path)
+        wait(for: [client.done, box.gotClose], timeout: 3)
+        XCTAssertEqual(client.data, Data())
+        XCTAssertEqual(box.reasons, [.timedOut])
+    }
+
+    func testHalfClosedThenClosedClientIsDetected() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box)
+        let fd = openHalfClosedClient(v2Message("h1"), path: path)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        wait(for: [box.gotChannel], timeout: 5)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(box.reasons.isEmpty)
+        close(fd)
+        wait(for: [box.gotClose], timeout: 3)
+        XCTAssertEqual(box.reasons, [.peerClosed])
+    }
+
+    func testKilledHookIsDetected() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        process.arguments = ["-U", path]
+        let input = Pipe()
+        process.standardInput = input
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        input.fileHandleForWriting.write(v2Message("k1"))
+        try input.fileHandleForWriting.close()
+        wait(for: [box.gotChannel], timeout: 5)
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertTrue(process.isRunning)
+        process.terminate()
+        process.waitUntilExit()
+        wait(for: [box.gotClose], timeout: 3)
+        XCTAssertEqual(box.reasons, [.peerClosed])
+    }
+
+    func testStopClosesWaitingChannels() throws {
+        let box = ChannelBox()
+        let (path, server) = try replyFixture(box: box)
+        let client = startClient(v2Message("s1"), path: path)
+        wait(for: [box.gotChannel], timeout: 5)
+        server.stop()
+        wait(for: [client.done, box.gotClose], timeout: 5)
+        XCTAssertEqual(client.data, Data())
+        XCTAssertEqual(box.reasons, [.serverStopped])
+        XCTAssertEqual(server.waitingReplyCount, 0)
+    }
+
+    func testWaitingDoesNotBlockReadSlots() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box, maxConcurrent: 1)
+        let client = startClient(v2Message("w1"), path: path)
+        wait(for: [box.gotChannel], timeout: 5)
+        sendRaw(Data("AGENTNOTCH/1 -\n{\"session_id\":\"w2\",\"hook_event_name\":\"Stop\"}\n".utf8), to: path)
+        wait(for: [box.gotOneWay], timeout: 3)
+        box.channels.first?.cancel()
+        wait(for: [client.done], timeout: 5)
+    }
+
+    func testMaxWaitingReplies() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box, maxWaiting: 1)
+        let first = startClient(v2Message("m1"), path: path)
+        wait(for: [box.gotChannel], timeout: 5)
+        let second = startClient(v2Message("m2"), path: path)
+        wait(for: [box.gotOneWay, second.done], timeout: 3)
+        XCTAssertEqual(box.nilCount, 1)
+        XCTAssertEqual(second.data, Data())
+        box.channels.first?.cancel()
+        wait(for: [first.done], timeout: 5)
+    }
+
+    func testReplyOnlyOnce() throws {
+        let box = ChannelBox()
+        let (path, _) = try replyFixture(box: box)
+        let client = startClient(v2Message("o1"), path: path)
+        wait(for: [box.gotChannel], timeout: 5)
+        guard let channel = box.channels.first else {
+            XCTFail("no reply channel")
+            return
+        }
+        XCTAssertTrue(channel.reply(Data("first\n".utf8)))
+        XCTAssertFalse(channel.reply(Data("second\n".utf8)))
+        XCTAssertFalse(channel.cancel())
+        wait(for: [client.done], timeout: 5)
+        XCTAssertEqual(client.data, Data("first\n".utf8))
+        wait(for: [box.gotClose], timeout: 5)
+        XCTAssertEqual(box.reasons, [.replied])
     }
 
     func testStopRemovesSocket() throws {

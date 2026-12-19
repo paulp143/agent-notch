@@ -100,4 +100,25 @@ final class HookWireProtocolTests: XCTestCase {
         XCTAssertFalse(HookWireProtocol.isComplete(Data("AGENTNOTCH/1 -\n{\"a\":1}".utf8)))
         XCTAssertFalse(HookWireProtocol.isComplete(Data("AGENTNOTCH/1 -\n".utf8)))
     }
+
+    func testParsesVersion2() throws {
+        let data = Data("AGENTNOTCH/2 com.apple.Terminal\n{\"session_id\":\"s1\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}\n".utf8)
+        let event = try HookWireProtocol.parse(data)
+        XCTAssertEqual(event.kind, .permissionRequest)
+        XCTAssertEqual(event.sessionID, "s1")
+        XCTAssertEqual(event.terminalBundleID, "com.apple.Terminal")
+    }
+
+    func testExpectsReply() {
+        XCTAssertTrue(HookWireProtocol.expectsReply(Data("AGENTNOTCH/2 -\n{}\n".utf8)))
+        XCTAssertFalse(HookWireProtocol.expectsReply(message("{}")))
+        XCTAssertFalse(HookWireProtocol.expectsReply(Data("garbage".utf8)))
+        XCTAssertFalse(HookWireProtocol.expectsReply(Data()))
+    }
+
+    func testUnknownVersionIsBadMagic() {
+        XCTAssertThrowsError(try HookWireProtocol.parse(Data("AGENTNOTCH/3 -\n{}\n".utf8))) { error in
+            XCTAssertEqual(error as? HookWireError, .badMagic)
+        }
+    }
 }
