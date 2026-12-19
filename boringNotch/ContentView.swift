@@ -162,7 +162,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                                    if self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !self.agentStatus.hasPendingPermissions {
                                         self.vm.close()
                                     }
                                 }
@@ -175,9 +175,15 @@ struct ContentView: View {
                                 isHovering = false
                             }
                         }
-                        if newState == .open && agentStatus.showsWaitingIndicator {
+                        if newState == .open && (agentStatus.showsWaitingIndicator || agentStatus.hasPendingPermissions) {
                             coordinator.currentView = .agents
                         }
+                    }
+                    .onChange(of: agentStatus.autoOpenToken) { _, _ in
+                        openForPermissionRequest()
+                    }
+                    .onChange(of: agentStatus.hasPendingPermissions) { _, hasPending in
+                        if !hasPending { closeAfterLastPermission() }
                     }
                     .onChange(of: vm.isBatteryPopoverActive) {
                         if !vm.isBatteryPopoverActive && !isHovering && vm.notchState == .open && !SharingStateManager.shared.preventNotchClose {
@@ -186,7 +192,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose {
+                                    if !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !self.agentStatus.hasPendingPermissions {
                                         self.vm.close()
                                     }
                                 }
@@ -527,6 +533,32 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Agent permission requests (#14)
+
+    private func openForPermissionRequest() {
+        guard agentStatus.hasPendingPermissions, !coordinator.helloAnimationRunning, isPermissionTargetScreen else { return }
+        coordinator.currentView = .agents
+        guard vm.notchState == .closed else { return }
+        hoverTask?.cancel()
+        doOpen()
+    }
+
+    private func closeAfterLastPermission() {
+        guard vm.notchState == .open, !isHovering, !vm.isBatteryPopoverActive,
+              !SharingStateManager.shared.preventNotchClose else { return }
+        vm.close()
+    }
+
+    /// The screen under the mouse pointer; without "show on all displays" the only notch.
+    private var isPermissionTargetScreen: Bool {
+        guard Defaults[.showOnAllDisplays] else { return true }
+        let mouse = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }), let uuid = screen.displayUUID {
+            return vm.screenUUID == uuid
+        }
+        return vm.screenUUID == coordinator.selectedScreenUUID
+    }
+
     // MARK: - Hover Management
 
     private func handleHover(_ hovering: Bool) {
@@ -568,7 +600,7 @@ struct ContentView: View {
                         self.isHovering = false
                     }
                     
-                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !self.agentStatus.hasPendingPermissions {
                         self.vm.close()
                     }
                 }
