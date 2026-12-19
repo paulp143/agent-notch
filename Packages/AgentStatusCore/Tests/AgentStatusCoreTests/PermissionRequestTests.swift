@@ -113,4 +113,81 @@ final class PermissionRequestTests: XCTestCase {
         XCTAssertFalse(PermissionRequest.isDecidable(toolName: "ExitPlanMode"))
         XCTAssertTrue(PermissionRequest.isDecidable(toolName: "Bash"))
     }
+
+    private func requestJSON(tool: String, input: String, suggestions: String = "[]") -> String {
+        """
+        {"session_id":"s1","hook_event_name":"PermissionRequest","cwd":"/Users/x/proj","tool_name":"\(tool)","tool_input":\(input),"permission_suggestions":\(suggestions)}
+        """
+    }
+
+    func testShortRequestIsDecidableInNotch() throws {
+        let request = try parse(requestJSON(tool: "Bash", input: #"{"command":"ls -la"}"#))
+        XCTAssertFalse(request.detail.isTruncated)
+        XCTAssertFalse(request.mustAnswerInTerminal)
+    }
+
+    func testTruncatedCommandMustBeAnsweredInTerminal() throws {
+        let long = String(repeating: "a", count: 4001)
+        let request = try parse(requestJSON(tool: "Bash", input: "{\"command\":\"\(long)\"}"))
+        XCTAssertTrue(request.detail.isTruncated)
+        XCTAssertTrue(request.mustAnswerInTerminal)
+    }
+
+    func testLongDescriptionDoesNotForceTerminal() throws {
+        let long = String(repeating: "d", count: 1000)
+        let request = try parse(requestJSON(tool: "Bash", input: "{\"command\":\"ls\",\"description\":\"\(long)\"}"))
+        XCTAssertFalse(request.detail.isTruncated)
+        XCTAssertEqual(request.detail.secondary?.count, 301)
+    }
+
+    func testEditShowsOldAndNewText() throws {
+        let request = try parse(requestJSON(tool: "Edit", input: #"{"file_path":"/p/a.swift","old_string":"let x = 0","new_string":"let x = 1"}"#))
+        XCTAssertEqual(request.detail.removed, "let x = 0")
+        XCTAssertEqual(request.detail.secondary, "let x = 1")
+        XCTAssertFalse(request.mustAnswerInTerminal)
+    }
+
+    func testLongEditContentMustBeAnsweredInTerminal() throws {
+        let long = String(repeating: "x", count: 4001)
+        let write = try parse(requestJSON(tool: "Write", input: "{\"file_path\":\"/p/a.txt\",\"content\":\"\(long)\"}"))
+        XCTAssertTrue(write.mustAnswerInTerminal)
+        let edit = try parse(requestJSON(tool: "Edit", input: "{\"file_path\":\"/p/a.txt\",\"old_string\":\"\(long)\",\"new_string\":\"y\"}"))
+        XCTAssertTrue(edit.mustAnswerInTerminal)
+    }
+
+    func testHiddenCharactersAreMasked() throws {
+        // U+202E right-to-left override, U+200B zero width space, carriage return
+        let request = try parse(requestJSON(tool: "Bash", input: #"{"command":"echo safe\u202e\u200b\rrm -rf ~"}"#))
+        XCTAssertTrue(request.detail.hasHiddenCharacters)
+        XCTAssertEqual(request.detail.primary, "echo safe⟨U+202E⟩⟨U+200B⟩⟨U+000D⟩rm -rf ~")
+    }
+
+    func testNewlineAndTabAreKept() {
+        let masked = PermissionRequestParser.maskHiddenCharacters("a\tb\nc")
+        XCTAssertEqual(masked.text, "a\tb\nc")
+        XCTAssertFalse(masked.changed)
+    }
+
+    func testBroadAndGlobalSuggestionsNeedWarning() throws {
+        let wholeTool = try parse(requestJSON(tool: "Bash", input: #"{"command":"ls"}"#,
+            suggestions: #"[{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"Bash"}]}]"#))
+        XCTAssertEqual(wholeTool.suggestion?.isBroad, true)
+        XCTAssertEqual(wholeTool.suggestion?.needsWarning, true)
+        let wildcard = try parse(requestJSON(tool: "Bash", input: #"{"command":"npm test"}"#,
+            suggestions: #"[{"type":"addRules","behavior":"allow","destination":"session","rules":[{"toolName":"Bash","ruleContent":"npm:*"}]}]"#))
+        XCTAssertEqual(wildcard.suggestion?.isBroad, true)
+        let global = try parse(requestJSON(tool: "Bash", input: #"{"command":"npm test"}"#,
+            suggestions: #"[{"type":"addRules","behavior":"allow","destination":"userSettings","rules":[{"toolName":"Bash","ruleContent":"npm test"}]}]"#))
+        XCTAssertEqual(global.suggestion?.isBroad, false)
+        XCTAssertEqual(global.suggestion?.needsWarning, true)
+        let narrow = try parse(requestJSON(tool: "Bash", input: #"{"command":"npm test"}"#,
+            suggestions: #"[{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"Bash","ruleContent":"npm test"}]}]"#))
+        XCTAssertEqual(narrow.suggestion?.needsWarning, false)
+    }
+
+    func testSuggestionWithHiddenCharactersIsDropped() throws {
+        let request = try parse(requestJSON(tool: "Bash", input: #"{"command":"ls"}"#,
+            suggestions: #"[{"type":"addRules","behavior":"allow","destination":"session","rules":[{"toolName":"Bash","ruleContent":"ls\u202e"}]}]"#))
+        XCTAssertNil(request.suggestion)
+    }
 }

@@ -8,13 +8,25 @@ public struct PermissionDetail: Equatable, Sendable {
     public let kind: Kind
     /// Bash command, file path, URL, pattern or compact JSON of tool_input. At most 4000 characters (+ "…").
     public let primary: String
-    /// Description, prompt, search path or start of the new content. At most 300 characters (+ "…").
+    /// Description, prompt or search path (at most 300 characters + "…"); for file edits the new content
+    /// (at most 4000 characters + "…").
     public let secondary: String?
+    /// For file edits: the text that is replaced (old_string), at most 4000 characters (+ "…").
+    public let removed: String?
+    /// True when part of what would be allowed is not shown (command, path or edited content was cut).
+    /// Such requests are never decided in the notch; Claude Code asks in the terminal.
+    public let isTruncated: Bool
+    /// True when control, format or bidirectional characters were replaced by visible placeholders.
+    public let hasHiddenCharacters: Bool
 
-    public init(kind: Kind, primary: String, secondary: String?) {
+    public init(kind: Kind, primary: String, secondary: String?, removed: String? = nil,
+                isTruncated: Bool = false, hasHiddenCharacters: Bool = false) {
         self.kind = kind
         self.primary = primary
         self.secondary = secondary
+        self.removed = removed
+        self.isTruncated = isTruncated
+        self.hasHiddenCharacters = hasHiddenCharacters
     }
 }
 
@@ -26,11 +38,19 @@ public struct PermissionSuggestion: Equatable, Sendable {
     public let ruleLabel: String
     /// session, localSettings, projectSettings or userSettings
     public let destination: String
+    /// True when a rule allows a whole tool (no ruleContent) or uses a wildcard.
+    public let isBroad: Bool
 
-    public init(json: Data, ruleLabel: String, destination: String) {
+    public init(json: Data, ruleLabel: String, destination: String, isBroad: Bool = false) {
         self.json = json
         self.ruleLabel = ruleLabel
         self.destination = destination
+        self.isBroad = isBroad
+    }
+
+    /// Broad rules and rules outside this session/project deserve a visible warning.
+    public var needsWarning: Bool {
+        isBroad || destination == "userSettings" || destination == "projectSettings"
     }
 
     public var destinationLabel: String {
@@ -73,11 +93,17 @@ public struct PermissionRequest: Identifiable, Equatable, Sendable {
     public static func isDecidable(toolName: String) -> Bool {
         !undecidableTools.contains(toolName)
     }
+
+    /// The notch only decides requests whose full content it can show.
+    public var mustAnswerInTerminal: Bool {
+        !Self.isDecidable(toolName: toolName) || detail.isTruncated
+    }
 }
 
 public enum PermissionRequestParser {
     static let maxPrimaryCharacters = 4000
     static let maxSecondaryCharacters = 300
+    static let maxEditCharacters = 4000
     static let maxRules = 16
     static let allowedDestinations: Set<String> = ["session", "localSettings", "projectSettings", "userSettings"]
 
@@ -111,26 +137,62 @@ public enum PermissionRequestParser {
             guard let value = input[key] as? String, !value.isEmpty else { return nil }
             return value
         }
-        func secondary(_ value: String?) -> String? {
-            value.map { clip($0, maxSecondaryCharacters) }
-        }
         if let command = text("command") {
-            return PermissionDetail(kind: .command, primary: clip(command, maxPrimaryCharacters),
-                                    secondary: secondary(text("description")))
+            return build(.command, primary: command, secondary: text("description"))
         }
         if let path = text("file_path") ?? text("notebook_path") {
-            return PermissionDetail(kind: .filePath, primary: clip(path, maxPrimaryCharacters),
-                                    secondary: secondary(text("new_string") ?? text("content") ?? text("new_source")))
+            return build(.filePath, primary: path,
+                         secondary: text("new_string") ?? text("content") ?? text("new_source"),
+                         secondaryLimit: maxEditCharacters, secondaryCounts: true,
+                         removed: text("old_string"))
         }
         if let url = text("url") {
-            return PermissionDetail(kind: .url, primary: clip(url, maxPrimaryCharacters),
-                                    secondary: secondary(text("prompt")))
+            return build(.url, primary: url, secondary: text("prompt"))
         }
         if let pattern = text("pattern") {
-            return PermissionDetail(kind: .pattern, primary: clip(pattern, maxPrimaryCharacters),
-                                    secondary: secondary(text("path")))
+            return build(.pattern, primary: pattern, secondary: text("path"))
         }
-        return PermissionDetail(kind: .other, primary: clip(compactJSON(input), maxPrimaryCharacters), secondary: nil)
+        return build(.other, primary: compactJSON(input), secondary: nil)
+    }
+
+    /// Masks hidden characters, clips to the limits and records whether anything that would be allowed was cut.
+    /// `secondaryCounts` = the secondary text is part of what gets allowed (file content), not just a description.
+    static func build(_ kind: PermissionDetail.Kind, primary: String, secondary: String?,
+                      secondaryLimit: Int = maxSecondaryCharacters, secondaryCounts: Bool = false,
+                      removed: String? = nil) -> PermissionDetail {
+        let maskedPrimary = maskHiddenCharacters(primary)
+        let maskedSecondary = secondary.map(maskHiddenCharacters)
+        let maskedRemoved = removed.map(maskHiddenCharacters)
+        var truncated = maskedPrimary.text.count > maxPrimaryCharacters
+        if secondaryCounts, let value = maskedSecondary, value.text.count > secondaryLimit { truncated = true }
+        if let value = maskedRemoved, value.text.count > maxEditCharacters { truncated = true }
+        let hidden = maskedPrimary.changed || (maskedSecondary?.changed ?? false) || (maskedRemoved?.changed ?? false)
+        return PermissionDetail(
+            kind: kind,
+            primary: clip(maskedPrimary.text, maxPrimaryCharacters),
+            secondary: maskedSecondary.map { clip($0.text, secondaryLimit) },
+            removed: maskedRemoved.map { clip($0.text, maxEditCharacters) },
+            isTruncated: truncated,
+            hasHiddenCharacters: hidden
+        )
+    }
+
+    /// Replaces control (Cc, except newline and tab) and format (Cf: bidi overrides, zero-width…) characters
+    /// with a visible "⟨U+XXXX⟩" so the notch shows what really runs.
+    static func maskHiddenCharacters(_ value: String) -> (text: String, changed: Bool) {
+        var result = String.UnicodeScalarView()
+        var changed = false
+        for scalar in value.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            let hidden = (category == .control && scalar != "\n" && scalar != "\t") || category == .format
+            if hidden {
+                changed = true
+                result.append(contentsOf: String(format: "⟨U+%04X⟩", scalar.value).unicodeScalars)
+            } else {
+                result.append(scalar)
+            }
+        }
+        return (String(result), changed)
     }
 
     /// First entry with type addRules, behavior allow, a known destination and valid rules.
@@ -146,18 +208,24 @@ public enum PermissionRequestParser {
             var rules: [[String: Any]] = []
             var labels: [String] = []
             var valid = true
+            var broad = false
             for raw in rawRules {
                 guard let rule = raw as? [String: Any],
                       let toolName = rule["toolName"] as? String,
                       !toolName.isEmpty, toolName.count <= 256
                 else { valid = false; break }
+                guard !maskHiddenCharacters(toolName).changed else { valid = false; break }
                 var clean: [String: Any] = ["toolName": toolName]
                 if let content = rule["ruleContent"] {
-                    guard let text = content as? String, text.count <= 4096 else { valid = false; break }
+                    guard let text = content as? String, text.count <= 4096,
+                          !maskHiddenCharacters(text).changed
+                    else { valid = false; break }
                     clean["ruleContent"] = text
                     labels.append("\(toolName)(\(text))")
+                    if text.contains("*") { broad = true }
                 } else {
                     labels.append(toolName)
+                    broad = true
                 }
                 rules.append(clean)
             }
@@ -165,7 +233,8 @@ public enum PermissionRequestParser {
             let cleaned: [String: Any] = ["type": "addRules", "behavior": "allow", "destination": destination, "rules": rules]
             guard let json = try? JSONSerialization.data(withJSONObject: cleaned, options: [.sortedKeys, .withoutEscapingSlashes])
             else { continue }
-            return PermissionSuggestion(json: json, ruleLabel: labels.joined(separator: ", "), destination: destination)
+            return PermissionSuggestion(json: json, ruleLabel: labels.joined(separator: ", "),
+                                        destination: destination, isBroad: broad)
         }
         return nil
     }
