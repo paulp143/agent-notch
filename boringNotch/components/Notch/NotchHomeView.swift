@@ -427,7 +427,9 @@ struct NotchHomeView: View {
 
     var body: some View {
         Group {
-            if !coordinator.firstLaunch {
+            // Agent Notch: gate on the intro animation, not on finished onboarding.
+            // Otherwise the home tab stays empty if onboarding was never completed.
+            if !coordinator.helloAnimationRunning {
                 mainContent
             }
         }
