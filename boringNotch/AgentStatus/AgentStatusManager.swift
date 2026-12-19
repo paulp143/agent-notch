@@ -3,6 +3,7 @@
 //  boringNotch
 //
 //  Receives Claude Code hook events and publishes session state for the notch (#5).
+//  Phase 3 (#11): permission requests answered from the notch.
 //
 
 import AgentStatusCore
@@ -21,10 +22,16 @@ final class AgentStatusManager: ObservableObject {
     @Published private(set) var serverError: String?
     @Published private(set) var hookStatus: HookInstallStatus = .notInstalled
     @Published private(set) var lastInstallMessage: String?
+    /// Open permission requests, oldest first. The notch shows the first one.
+    @Published private(set) var permissionRequests: [PermissionRequest] = []
+    /// Increases for every new request that should open the notch (#14).
+    @Published private(set) var autoOpenToken = 0
 
     let paths = AgentPaths.standard()
 
     private var store = AgentSessionStore()
+    private var permissionQueue = PermissionQueue()
+    private var replyChannels: [UUID: AgentReplyChannel] = [:]
     private var server: AgentSocketServer?
     private var expiryTimer: Timer?
     private var finishedFlashUntil: Date?
@@ -42,6 +49,8 @@ final class AgentStatusManager: ObservableObject {
 
     var showsMusicBadge: Bool { showsClosedIndicator && !closedIndicator.isWaiting }
 
+    var hasPendingPermissions: Bool { !permissionRequests.isEmpty }
+
     var configDirectory: URL {
         ClaudeConfigLocator.configDirectory(
             override: Defaults[.agentClaudeConfigDirOverride],
@@ -51,7 +60,7 @@ final class AgentStatusManager: ObservableObject {
     }
 
     private var installer: ClaudeHookInstaller {
-        ClaudeHookInstaller(paths: paths, configDirectory: configDirectory)
+        ClaudeHookInstaller(paths: paths, configDirectory: configDirectory, permissionTimeout: Defaults[.agentPermissionTimeout])
     }
 
     func start() {
@@ -70,6 +79,23 @@ final class AgentStatusManager: ObservableObject {
                 Task { @MainActor in self?.objectWillChange.send() }
             }
             .store(in: &cancellables)
+        Defaults.publisher(.agentPermissionsEnabled, options: [])
+            .sink { [weak self] change in
+                Task { @MainActor in
+                    guard let self, !change.newValue else { return }
+                    self.cancelAllPermissions()
+                }
+            }
+            .store(in: &cancellables)
+        Defaults.publisher(.agentPermissionTimeout, options: [])
+            .sink { [weak self] change in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.server?.setReplyTimeout(PermissionHookScript.replyTimeout(forHookTimeout: change.newValue))
+                    self.refreshHookStatus()
+                }
+            }
+            .store(in: &cancellables)
         if Defaults[.agentStatusEnabled] { startServer() }
         refreshHookStatus()
     }
@@ -80,14 +106,45 @@ final class AgentStatusManager: ObservableObject {
         didStart = false
     }
 
-    func handle(_ event: HookEvent) {
-        guard Defaults[.agentStatusEnabled] else { return }
+    func handle(_ event: HookEvent, request: PermissionRequest? = nil, channel: AgentReplyChannel? = nil) {
+        guard Defaults[.agentStatusEnabled] else {
+            channel?.cancel()
+            return
+        }
         let now = Date()
         let change = store.apply(event, at: now)
         if let change, change.to == .done, change.from == .working || change.from == .waitingForInput,
            event.kind == .stop || event.kind == .stopFailure || event.kind == .interrupt {
             startFinishedFlash(now: now)
         }
+        if PermissionQueue.endsPendingRequests(event.kind) {
+            for id in permissionQueue.removeAll(sessionID: event.sessionID) {
+                replyChannels.removeValue(forKey: id)?.cancel()
+            }
+        }
+        if let channel { enqueuePermission(request, channel: channel) }
+        publish()
+    }
+
+    func decide(_ id: UUID, _ decision: PermissionDecision) {
+        permissionQueue.remove(id)
+        if let channel = replyChannels.removeValue(forKey: id) {
+            channel.reply(PermissionResponseBuilder.json(for: decision))
+        }
+        publish()
+    }
+
+    /// Closes without an answer: Claude Code asks in the terminal.
+    func answerInTerminal(_ id: UUID) {
+        permissionQueue.remove(id)
+        replyChannels.removeValue(forKey: id)?.cancel()
+        publish()
+    }
+
+    func replyChannelClosed(_ id: UUID) {
+        let hadChannel = replyChannels.removeValue(forKey: id) != nil
+        guard hadChannel || permissionQueue.contains(id) else { return }
+        permissionQueue.remove(id)
         publish()
     }
 
@@ -127,14 +184,23 @@ final class AgentStatusManager: ObservableObject {
     private func startServer() {
         guard server == nil else { return }
         try? installer.ensureHookScript()
-        let newServer = AgentSocketServer(socketURL: paths.socketURL) { data in
-            do {
-                let event = try HookWireProtocol.parse(data)
-                Task { @MainActor in AgentStatusManager.shared.handle(event) }
-            } catch {
-                print("Agent Notch: dropped hook message: \(error)")
+        let newServer = AgentSocketServer(
+            socketURL: paths.socketURL,
+            replyTimeout: PermissionHookScript.replyTimeout(forHookTimeout: Defaults[.agentPermissionTimeout]),
+            onMessage: { data, channel in
+                do {
+                    let event = try HookWireProtocol.parse(data)
+                    let request = AgentStatusManager.permissionRequest(from: data, event: event, channel: channel)
+                    Task { @MainActor in AgentStatusManager.shared.handle(event, request: request, channel: channel) }
+                } catch {
+                    channel?.cancel()
+                    print("Agent Notch: dropped hook message: \(error)")
+                }
+            },
+            onReplyClosed: { id, _ in
+                Task { @MainActor in AgentStatusManager.shared.replyChannelClosed(id) }
             }
-        }
+        )
         do {
             try newServer.start()
             server = newServer
@@ -152,6 +218,7 @@ final class AgentStatusManager: ObservableObject {
     }
 
     private func stopServer() {
+        cancelAllPermissions()
         server?.stop()
         server = nil
         isListening = false
@@ -166,6 +233,41 @@ final class AgentStatusManager: ObservableObject {
         if BoringViewCoordinator.shared.currentView == .agents {
             BoringViewCoordinator.shared.currentView = .home
         }
+    }
+
+    /// Runs on the server's worker queue; never logs request contents.
+    nonisolated static func permissionRequest(from data: Data, event: HookEvent,
+                                              channel: AgentReplyChannel?) -> PermissionRequest? {
+        guard let channel, event.kind == .permissionRequest else { return nil }
+        return try? PermissionRequestParser.parse(data, id: channel.id, receivedAt: Date())
+    }
+
+    private func enqueuePermission(_ request: PermissionRequest?, channel: AgentReplyChannel) {
+        guard let request, Defaults[.agentPermissionsEnabled], channel.isOpen,
+              !Self.isScreenLocked,
+              PermissionRequest.isDecidable(toolName: request.toolName),
+              permissionQueue.enqueue(request)
+        else {
+            channel.cancel()
+            return
+        }
+        replyChannels[request.id] = channel
+        if Defaults[.agentPermissionSound] { NSSound(named: NSSound.Name("Ping"))?.play() }
+        if Defaults[.agentPermissionAutoOpen] { autoOpenToken &+= 1 }
+    }
+
+    /// True while the login session's screen is locked. Requests then go to the terminal,
+    /// so nobody can allow anything from a notch shown on the lock screen (Paul, 19.12.2026).
+    static var isScreenLocked: Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (info["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    }
+
+    private func cancelAllPermissions() {
+        permissionQueue.removeAll()
+        for channel in replyChannels.values { channel.cancel() }
+        replyChannels.removeAll()
+        publish()
     }
 
     private func expireNow() {
@@ -190,6 +292,8 @@ final class AgentStatusManager: ObservableObject {
         let flash = (finishedFlashUntil ?? .distantPast) > Date()
         let newIndicator = store.closedIndicator(showFinishedFlash: flash)
         if newIndicator != closedIndicator { closedIndicator = newIndicator }
+        let newRequests = permissionQueue.items
+        if newRequests != permissionRequests { permissionRequests = newRequests }
     }
 
     private static func describe(_ error: Error) -> String {
