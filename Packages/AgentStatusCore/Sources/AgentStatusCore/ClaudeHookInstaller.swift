@@ -9,14 +9,21 @@ public enum HookInstallerError: Error, Equatable {
 public struct ClaudeHookInstaller {
     public let paths: AgentPaths
     public let configDirectory: URL
+    public let permissionTimeout: Int
 
-    public init(paths: AgentPaths, configDirectory: URL) {
+    public init(paths: AgentPaths, configDirectory: URL,
+                permissionTimeout: Int = PermissionHookScript.defaultTimeoutSeconds) {
         self.paths = paths
         self.configDirectory = configDirectory
+        self.permissionTimeout = PermissionHookScript.clampedTimeout(permissionTimeout)
     }
 
     public var settingsURL: URL { ClaudeConfigLocator.settingsURL(in: configDirectory) }
     public var hookCommand: String { ClaudeSettingsHooks.command(forScriptPath: paths.hookScriptURL.path) }
+    public var permissionHookCommand: String { ClaudeSettingsHooks.command(forScriptPath: paths.permissionHookScriptURL.path) }
+    public var hookCommands: ClaudeSettingsHooks.Commands {
+        ClaudeSettingsHooks.Commands(event: hookCommand, permission: permissionHookCommand, permissionTimeout: permissionTimeout)
+    }
 
     public func status() -> HookInstallStatus {
         do {
@@ -24,7 +31,7 @@ public struct ClaudeHookInstaller {
             var data: Data?
             if FileManager.default.fileExists(atPath: target.path) { data = try Data(contentsOf: target) }
             let root = try ClaudeSettingsHooks.parse(data)
-            return ClaudeSettingsHooks.status(of: root, command: hookCommand)
+            return ClaudeSettingsHooks.status(of: root, commands: hookCommands)
         } catch {
             return .unreadable(String(describing: error))
         }
@@ -37,34 +44,40 @@ public struct ClaudeHookInstaller {
             try fm.createDirectory(at: paths.supportDirectory, withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: paths.supportDirectory.path)
-            let contents = Data(HookScript.contents(socketPath: paths.socketURL.path).utf8)
-            let url = paths.hookScriptURL
-            if (try? Data(contentsOf: url)) != contents {
-                try contents.write(to: url, options: .atomic)
-            }
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            let socketPath = paths.socketURL.path
+            try writeScript(HookScript.contents(socketPath: socketPath), to: paths.hookScriptURL)
+            try writeScript(PermissionHookScript.contents(socketPath: socketPath), to: paths.permissionHookScriptURL)
         } catch {
             throw HookInstallerError.io(error.localizedDescription)
         }
+    }
+
+    private func writeScript(_ text: String, to url: URL) throws {
+        let contents = Data(text.utf8)
+        if (try? Data(contentsOf: url)) != contents {
+            try contents.write(to: url, options: .atomic)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 
     /// Returns the backup URL, or nil when nothing changed or settings.json did not exist.
     @discardableResult
     public func install(now: Date = Date()) throws -> URL? {
         try ensureHookScript()
-        let command = hookCommand
+        let commands = hookCommands
         return try rewriteSettings(now: now) { root in
-            try ClaudeSettingsHooks.installing(into: root, command: command)
+            try ClaudeSettingsHooks.installing(into: root, commands: commands)
         }
     }
 
-    /// Removes only Agent Notch entries, then deletes the hook script.
+    /// Removes only Agent Notch entries, then deletes the hook scripts.
     @discardableResult
     public func uninstall(now: Date = Date()) throws -> URL? {
         let backup = try rewriteSettings(now: now) { root in
             try ClaudeSettingsHooks.uninstalling(from: root)
         }
         try? FileManager.default.removeItem(at: paths.hookScriptURL)
+        try? FileManager.default.removeItem(at: paths.permissionHookScriptURL)
         return backup
     }
 

@@ -9,6 +9,9 @@ final class ClaudeHookInstallerTests: XCTestCase {
         var installer: ClaudeHookInstaller {
             ClaudeHookInstaller(paths: AgentPaths(supportDirectory: support), configDirectory: config)
         }
+        func installer(timeout: Int) -> ClaudeHookInstaller {
+            ClaudeHookInstaller(paths: AgentPaths(supportDirectory: support), configDirectory: config, permissionTimeout: timeout)
+        }
         var settings: URL { config.appendingPathComponent("settings.json") }
     }
 
@@ -45,6 +48,8 @@ final class ClaudeHookInstallerTests: XCTestCase {
         XCTAssertEqual(try permissions(fx.settings), 0o644)
         XCTAssertEqual(fx.installer.status(), .installed)
         XCTAssertEqual(try permissions(fx.installer.paths.hookScriptURL), 0o700)
+        XCTAssertEqual(try permissions(fx.installer.paths.permissionHookScriptURL), 0o700)
+        XCTAssertTrue(try String(contentsOf: fx.installer.paths.permissionHookScriptURL, encoding: .utf8).contains("AGENTNOTCH/2"))
         XCTAssertEqual(try permissions(fx.support), 0o700)
     }
 
@@ -97,6 +102,7 @@ final class ClaudeHookInstallerTests: XCTestCase {
         let root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
         XCTAssertTrue(ClaudeSettingsHooks.isEqual(root, ["model": "opus"]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.hookScriptURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.permissionHookScriptURL.path))
         XCTAssertEqual(fx.installer.status(), .notInstalled)
     }
 
@@ -118,5 +124,25 @@ final class ClaudeHookInstallerTests: XCTestCase {
         let base = ClaudeConfigLocator.backupFileName(for: "settings.json", date: fixed)
         XCTAssertTrue(names.contains(base))
         XCTAssertTrue(names.contains("\(base)-2"))
+    }
+
+    func testTimeoutChangeNeedsUpdate() throws {
+        let fx = try makeFixture()
+        try fx.installer(timeout: 60).install()
+        XCTAssertEqual(fx.installer(timeout: 120).status(), .outdated)
+        try fx.installer(timeout: 120).install()
+        XCTAssertEqual(fx.installer(timeout: 120).status(), .installed)
+    }
+
+    func testMigratesPhase2SettingsFile() throws {
+        let fx = try makeFixture()
+        let hook = fx.installer(timeout: 60).hookCommand
+        let legacy = try ClaudeSettingsHooks.installing(
+            into: ["model": "opus"], commands: .init(event: hook, permission: hook, permissionTimeout: 15))
+        try ClaudeSettingsHooks.serialize(legacy).write(to: fx.settings)
+        XCTAssertEqual(fx.installer(timeout: 60).status(), .outdated)
+        try fx.installer(timeout: 60).install()
+        XCTAssertEqual(fx.installer(timeout: 60).status(), .installed)
+        XCTAssertEqual(try backups(in: fx.config).count, 1)
     }
 }
