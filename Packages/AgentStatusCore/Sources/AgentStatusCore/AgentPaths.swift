@@ -11,6 +11,9 @@ public struct AgentPaths: Equatable, Sendable {
 
     public var socketURL: URL { supportDirectory.appendingPathComponent("agent.sock", isDirectory: false) }
     public var hookScriptURL: URL { supportDirectory.appendingPathComponent(HookScript.fileName, isDirectory: false) }
+    public var permissionHookScriptURL: URL {
+        supportDirectory.appendingPathComponent(PermissionHookScript.fileName, isDirectory: false)
+    }
     public var socketPathFitsSunPath: Bool { socketURL.path.utf8.count <= Self.maxSocketPathBytes }
 
     /// <home>/Library/Application Support/AgentNotch
