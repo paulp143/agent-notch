@@ -13,7 +13,11 @@ struct AgentSessionListView: View {
 
     var body: some View {
         Group {
-            if let request = manager.permissionRequests.first {
+            if let request = manager.permissionRequests.first, let questionSet = request.questionSet {
+                AgentQuestionView(request: request, questionSet: questionSet, total: manager.permissionRequests.count)
+                    // New identity per request: answers, page and click guard restart for every request.
+                    .id(request.id)
+            } else if let request = manager.permissionRequests.first {
                 AgentPermissionView(request: request, total: manager.permissionRequests.count)
                     // New identity per request: the click guard (isArmed) restarts for every request.
                     .id(request.id)
