@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  XCODE_VERSION: "26.6"
+  PROJECT: boringNotch.xcodeproj
+  SCHEME: boringNotch
+  APP_NAME: Agent Notch
+  EXPECTED_BUNDLE_ID: com.agentnotch.app
+
+jobs:
+  build:
+    name: Build (${{ matrix.configuration }}, unsigned)
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    env:
+      CONFIGURATION: ${{ matrix.configuration }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          XCODE_PATH="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [[ ! -d "$XCODE_PATH" ]]; then
+            echo "::error::Xcode ${XCODE_VERSION} not found at ${XCODE_PATH}"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_PATH"
+          xcodebuild -version
+
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/SourcePackages
+          key: spm-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-${{ hashFiles('boringNotch.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "$PROJECT" -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "$PROJECT" -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination "platform=macOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipMacroValidation -skipPackagePluginValidation \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Verify app identity
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/$CONFIGURATION/$APP_NAME.app"
+          PB=/usr/libexec/PlistBuddy
+          test "$($PB -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = "$EXPECTED_BUNDLE_ID"
+          test "$($PB -c 'Print :CFBundleName' "$APP/Contents/Info.plist")" = "$APP_NAME"
+          test "$($PB -c 'Print :CFBundleIdentifier' "$APP/Contents/XPCServices/BoringNotchXPCHelper.xpc/Contents/Info.plist")" = "$EXPECTED_BUNDLE_ID.BoringNotchXPCHelper"
+          grep -q "\"$EXPECTED_BUNDLE_ID.BoringNotchXPCHelper\"" boringNotch/XPCHelperClient/XPCHelperClient.swift
+          if $PB -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist" 2>/dev/null; then echo "::error::SUPublicEDKey still present"; exit 1; fi
+          if $PB -c 'Print :SUFeedURL' "$APP/Contents/Info.plist" | grep -qi theboredteam; then echo "::error::SUFeedURL points upstream"; exit 1; fi
+          echo "OK: $APP"
