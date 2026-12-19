@@ -162,7 +162,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !self.agentStatus.hasPendingPermissions {
+                                    if self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !self.holdsOpenForPermission {
                                         self.vm.close()
                                     }
                                 }
@@ -183,7 +183,12 @@ struct ContentView: View {
                         openForPermissionRequest()
                     }
                     .onChange(of: agentStatus.hasPendingPermissions) { _, hasPending in
-                        if !hasPending { closeAfterLastPermission() }
+                        if hasPending {
+                            // Show the request even if another tab is open.
+                            coordinator.currentView = .agents
+                        } else {
+                            closeAfterLastPermission()
+                        }
                     }
                     .onChange(of: vm.isBatteryPopoverActive) {
                         if !vm.isBatteryPopoverActive && !isHovering && vm.notchState == .open && !SharingStateManager.shared.preventNotchClose {
@@ -192,7 +197,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !self.agentStatus.hasPendingPermissions {
+                                    if !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !self.holdsOpenForPermission {
                                         self.vm.close()
                                     }
                                 }
@@ -543,6 +548,11 @@ struct ContentView: View {
         doOpen()
     }
 
+    /// Auto-close is held back only while a request is actually visible (Agents tab).
+    private var holdsOpenForPermission: Bool {
+        agentStatus.hasPendingPermissions && coordinator.currentView == .agents
+    }
+
     private func closeAfterLastPermission() {
         guard vm.notchState == .open, !isHovering, !vm.isBatteryPopoverActive,
               !SharingStateManager.shared.preventNotchClose else { return }
@@ -600,7 +610,7 @@ struct ContentView: View {
                         self.isHovering = false
                     }
                     
-                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !self.agentStatus.hasPendingPermissions {
+                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !self.holdsOpenForPermission {
                         self.vm.close()
                     }
                 }

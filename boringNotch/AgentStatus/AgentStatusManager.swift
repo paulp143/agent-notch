@@ -38,6 +38,7 @@ final class AgentStatusManager: ObservableObject {
     private var finishedFlashTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
     private var didStart = false
+    private var screenLockObserver: NSObjectProtocol?
 
     private init() {}
 
@@ -66,6 +67,12 @@ final class AgentStatusManager: ObservableObject {
     func start() {
         guard !didStart else { return }
         didStart = true
+        // Locking the screen hands every open request to the terminal (decision 19.12.2026).
+        screenLockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in AgentStatusManager.shared.cancelAllPermissions() }
+        }
         Defaults.publisher(.agentStatusEnabled, options: [])
             .sink { [weak self] change in
                 Task { @MainActor in
@@ -103,6 +110,10 @@ final class AgentStatusManager: ObservableObject {
     func stop() {
         stopServer()
         cancellables.removeAll()
+        if let observer = screenLockObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            screenLockObserver = nil
+        }
         didStart = false
     }
 
@@ -245,7 +256,7 @@ final class AgentStatusManager: ObservableObject {
     private func enqueuePermission(_ request: PermissionRequest?, channel: AgentReplyChannel) {
         guard let request, Defaults[.agentPermissionsEnabled], channel.isOpen,
               !Self.isScreenLocked,
-              PermissionRequest.isDecidable(toolName: request.toolName),
+              !request.mustAnswerInTerminal,
               permissionQueue.enqueue(request)
         else {
             channel.cancel()
@@ -258,12 +269,14 @@ final class AgentStatusManager: ObservableObject {
 
     /// True while the login session's screen is locked. Requests then go to the terminal,
     /// so nobody can allow anything from a notch shown on the lock screen (Paul, 19.12.2026).
+    /// Fails closed: without session information the screen counts as locked.
     static var isScreenLocked: Bool {
-        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
         return (info["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
 
-    private func cancelAllPermissions() {
+    /// Closes every open request without an answer, so Claude Code asks in the terminal.
+    func cancelAllPermissions() {
         permissionQueue.removeAll()
         for channel in replyChannels.values { channel.cancel() }
         replyChannels.removeAll()

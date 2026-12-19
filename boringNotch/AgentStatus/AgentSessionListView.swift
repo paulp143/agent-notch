@@ -15,6 +15,8 @@ struct AgentSessionListView: View {
         Group {
             if let request = manager.permissionRequests.first {
                 AgentPermissionView(request: request, total: manager.permissionRequests.count)
+                    // New identity per request: the click guard (isArmed) restarts for every request.
+                    .id(request.id)
             } else if manager.sessions.isEmpty {
                 VStack(spacing: 8) {
                     EmptyStateView(message: "No Claude Code sessions")

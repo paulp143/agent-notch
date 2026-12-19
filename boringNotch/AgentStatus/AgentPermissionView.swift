@@ -33,6 +33,12 @@ struct AgentPermissionView: View {
         return "Adds the rule \(suggestion.ruleLabel) for \(suggestion.destinationLabel)"
     }
 
+    private func alwaysAllowText(_ suggestion: PermissionSuggestion) -> String {
+        var text = "Always allow adds \(suggestion.ruleLabel) for \(suggestion.destinationLabel)."
+        if suggestion.isBroad { text += " This allows more than this one request." }
+        return text
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
@@ -41,11 +47,12 @@ struct AgentPermissionView: View {
                 reasonRow
             } else {
                 if let suggestion = request.suggestion {
-                    Text("Always allow adds \(suggestion.ruleLabel) for \(suggestion.destinationLabel)")
+                    Text(alwaysAllowText(suggestion))
                         .font(.caption2)
-                        .foregroundStyle(suggestion.destination == "session" || suggestion.destination == "localSettings" ? Color.gray : Color.orange)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .foregroundStyle(suggestion.needsWarning ? Color.orange : Color.gray)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(alwaysAllowHelp)
                 }
                 buttonRow
             }
@@ -96,16 +103,42 @@ struct AgentPermissionView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if request.detail.hasHiddenCharacters {
+                    Text("Contains hidden or control characters, shown as ⟨U+…⟩. Check carefully.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 if request.detail.primary.count > 200 || request.detail.primary.contains("\n") {
                     Text("Long input (\(request.detail.primary.count) characters) – scroll to read all of it before allowing.")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
-                if let secondary = request.detail.secondary {
-                    Text(secondary)
-                        .font(.caption)
+                if let removed = request.detail.removed {
+                    Text("Replaces:")
+                        .font(.caption2)
                         .foregroundStyle(.gray)
-                        .lineLimit(3)
+                    Text(removed)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.red.opacity(0.85))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("With:")
+                        .font(.caption2)
+                        .foregroundStyle(.gray)
+                }
+                if let secondary = request.detail.secondary {
+                    if request.detail.kind == .filePath {
+                        Text(secondary)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.green.opacity(0.85))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(secondary)
+                            .font(.caption)
+                            .foregroundStyle(.gray)
+                            .lineLimit(3)
+                    }
                 }
             }
             .padding(6)
