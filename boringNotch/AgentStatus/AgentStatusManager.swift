@@ -139,6 +139,12 @@ final class AgentStatusManager: ObservableObject {
     }
 
     func decide(_ id: UUID, _ decision: PermissionDecision) {
+        // Changed input is only ever sent for an AskUserQuestion the notch parsed itself.
+        if case .allowWithInput = decision,
+           permissionQueue.items.first(where: { $0.id == id })?.questionSet == nil {
+            answerInTerminal(id)
+            return
+        }
         permissionQueue.remove(id)
         if let channel = replyChannels.removeValue(forKey: id) {
             channel.reply(PermissionResponseBuilder.json(for: decision))
@@ -268,8 +274,7 @@ final class AgentStatusManager: ObservableObject {
     private func enqueuePermission(_ request: PermissionRequest?, channel: AgentReplyChannel) {
         guard let request, Defaults[.agentPermissionsEnabled], channel.isOpen,
               !Self.isScreenLocked,
-              !request.mustAnswerInTerminal,
-              request.questionSet == nil || Defaults[.agentQuestionsEnabled],
+              request.isShownInNotch(questionsEnabled: Defaults[.agentQuestionsEnabled]),
               permissionQueue.enqueue(request)
         else {
             channel.cancel()

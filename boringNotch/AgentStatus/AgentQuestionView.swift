@@ -17,6 +17,8 @@ struct AgentQuestionView: View {
     @State private var answers: [AgentQuestionAnswer]
     @State private var isArmed = false
     @State private var isEnteringOther = false
+    /// After the first page change the guard is shorter: it only has to catch a double click on Next/Send.
+    @State private var hasChangedPage = false
     @FocusState private var otherFocused: Bool
 
     init(request: PermissionRequest, questionSet: AgentQuestionSet, total: Int) {
@@ -62,9 +64,11 @@ struct AgentQuestionView: View {
         .padding(.horizontal, 4)
         .padding(.top, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task(id: request.id) {
+        // Restarts for every page, so a double click on Next cannot land on the next page or on Send.
+        // A new request gets a new view identity (.id(request.id)) and starts with the full 0.6 s.
+        .task(id: page) {
             isArmed = false
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await Task.sleep(nanoseconds: hasChangedPage ? 300_000_000 : 600_000_000)
             if !Task.isCancelled { isArmed = true }
         }
     }
@@ -97,11 +101,17 @@ struct AgentQuestionView: View {
                     .foregroundStyle(.gray)
             }
         }
+        .clipped()
     }
 
     private func content(_ question: AgentQuestion) -> some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 4) {
+                if questionSet.hasHiddenCharacters {
+                    Text("Contains hidden or control characters, shown as ⟨U+…⟩. Check carefully.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 Text(question.displayText)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white)
@@ -114,11 +124,6 @@ struct AgentQuestionView: View {
                     optionRow(question, index: index)
                 }
                 otherRow(question)
-                if questionSet.hasHiddenCharacters {
-                    Text("Contains hidden or control characters, shown as ⟨U+…⟩. Check carefully.")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
                 if questionSet.hasPreviews {
                     Text("Some options have a preview that only the terminal shows.")
                         .font(.caption2)
@@ -160,6 +165,7 @@ struct AgentQuestionView: View {
                 }
                 Spacer(minLength: 0)
             }
+            .clipped()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -169,12 +175,18 @@ struct AgentQuestionView: View {
     @ViewBuilder
     private func otherRow(_ question: AgentQuestion) -> some View {
         if isEnteringOther {
-            HStack(spacing: 6) {
-                TextField("Your answer", text: otherText)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($otherFocused)
-                    .onSubmit { advance() }
-                Button("Done") { isEnteringOther = false }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    TextField("Your answer", text: otherText)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($otherFocused)
+                        .onSubmit { advance() }
+                        .onExitCommand { isEnteringOther = false }
+                    Button("Done") { isEnteringOther = false }
+                }
+                Text("Claude receives this text. Never enter passwords or tokens.")
+                    .font(.caption2)
+                    .foregroundStyle(.gray)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -208,6 +220,11 @@ struct AgentQuestionView: View {
             set: { value in
                 guard answers.indices.contains(page) else { return }
                 answers[page].otherText = String(value.prefix(AgentQuestionParser.maxOtherCharacters))
+                // Single select: typed text replaces the chosen option, but only once there is text.
+                if current?.multiSelect == false,
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    answers[page].selected = []
+                }
             }
         )
     }
@@ -249,13 +266,14 @@ struct AgentQuestionView: View {
 
     private func startOther(_ question: AgentQuestion) {
         guard answers.indices.contains(page) else { return }
-        if !question.multiSelect { answers[page].selected = [] }
         isEnteringOther = true
     }
 
     private func goTo(_ newPage: Int) {
         guard questions.indices.contains(newPage) else { return }
         isEnteringOther = false
+        hasChangedPage = true
+        isArmed = false
         page = newPage
     }
 
