@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 
 /// Listens on a Unix domain socket and hands every complete message to `onMessage`
-/// (called on a background queue). Never writes back to clients.
+/// (background queue). Version-1 messages are one-way. For version-2 messages (AGENTNOTCH/2, #12) `onMessage` also gets an
+/// AgentReplyChannel; the connection then waits without holding a read slot until it is answered, cancelled, times out, the hook goes away or the server stops. `onReplyClosed` runs once per channel on an arbitrary queue and must not call back into the server synchronously.
 public final class AgentSocketServer: @unchecked Sendable {
     public enum ServerError: Error, Equatable {
         case pathTooLong
@@ -13,27 +14,40 @@ public final class AgentSocketServer: @unchecked Sendable {
 
     private let socketURL: URL
     private let readTimeout: TimeInterval
-    private let onMessage: @Sendable (Data) -> Void
+    private let onMessage: @Sendable (Data, AgentReplyChannel?) -> Void
+    private let onReplyClosed: @Sendable (UUID, AgentReplyChannel.CloseReason) -> Void
+    private let maxWaitingReplies: Int
     private let queue = DispatchQueue(label: "com.agentnotch.agent-socket")
     private let connectionSlots: DispatchSemaphore
     // State below is only touched on `queue`.
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
     private var boundPath: String?
+    private var replyTimeout: TimeInterval
+    private var waiting: [UUID: AgentReplyChannel] = [:]
+    private var sweepTimer: DispatchSourceTimer?
 
     public init(
         socketURL: URL,
         maxConcurrentConnections: Int = 8,
         readTimeout: TimeInterval = 2,
-        onMessage: @escaping @Sendable (Data) -> Void
+        replyTimeout: TimeInterval = 57,
+        maxWaitingReplies: Int = 32,
+        onMessage: @escaping @Sendable (Data, AgentReplyChannel?) -> Void,
+        onReplyClosed: @escaping @Sendable (UUID, AgentReplyChannel.CloseReason) -> Void = { _, _ in }
     ) {
         self.socketURL = socketURL
         self.readTimeout = readTimeout
+        self.replyTimeout = replyTimeout
+        self.maxWaitingReplies = max(1, maxWaitingReplies)
         self.onMessage = onMessage
+        self.onReplyClosed = onReplyClosed
         self.connectionSlots = DispatchSemaphore(value: max(1, maxConcurrentConnections))
     }
 
     deinit {
+        sweepTimer?.cancel()
+        for channel in waiting.values { channel.close(reason: .serverStopped) }
         source?.cancel()
         if let path = boundPath { unlink(path) }
     }
@@ -109,6 +123,11 @@ public final class AgentSocketServer: @unchecked Sendable {
             unlink(path)
             boundPath = nil
         }
+        sweepTimer?.cancel()
+        sweepTimer = nil
+        let open = Array(waiting.values)
+        waiting.removeAll()
+        for channel in open { channel.close(reason: .serverStopped) }
     }
 
     private func removeStaleSocket(at path: String) throws {
@@ -142,6 +161,8 @@ public final class AgentSocketServer: @unchecked Sendable {
         let micros = Int32((readTimeout - Double(seconds)) * 1_000_000)
         var timeout = timeval(tv_sec: seconds, tv_usec: micros)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
+        _ = setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
 
         guard connectionSlots.wait(timeout: .now()) == .success else {
             close(client)
@@ -150,13 +171,68 @@ public final class AgentSocketServer: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(readTimeout)
         let slots = connectionSlots
         let handler = onMessage
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             defer { slots.signal() }
-            let data = Self.readMessage(from: client, deadline: deadline)
+            guard let data = Self.readMessage(from: client, deadline: deadline), !data.isEmpty else {
+                close(client)
+                return
+            }
+            if HookWireProtocol.expectsReply(data), let channel = self?.makeReplyChannel(for: client) {
+                handler(data, channel) // the channel owns `client` now; the read slot is released by defer
+                return
+            }
             // Hand over before closing: the hook (nc) only exits after close, so events keep their order.
-            if let data, !data.isEmpty { handler(data) }
+            handler(data, nil)
             close(client)
         }
+    }
+
+    /// Registers a reply channel unless the server stopped or too many hooks already wait.
+    private func makeReplyChannel(for client: Int32) -> AgentReplyChannel? {
+        queue.sync {
+            guard listenFD >= 0 else { return nil }
+            waiting = waiting.filter { $0.value.isOpen }
+            guard waiting.count < maxWaitingReplies else { return nil }
+            let channel = AgentReplyChannel(fd: client, deadline: Date().addingTimeInterval(replyTimeout),
+                                            onClose: onReplyClosed)
+            waiting[channel.id] = channel
+            ensureSweepTimerLocked()
+            return channel
+        }
+    }
+
+    private func ensureSweepTimerLocked() {
+        guard sweepTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in self?.sweepWaiting() }
+        sweepTimer = timer
+        timer.resume()
+    }
+
+    private func sweepWaiting() {
+        let now = Date()
+        for (id, channel) in waiting {
+            if !channel.isOpen {
+                waiting[id] = nil
+            } else if now >= channel.deadline {
+                channel.close(reason: .timedOut)
+                waiting[id] = nil
+            } else if channel.isPeerGone() {
+                channel.close(reason: .peerClosed)
+                waiting[id] = nil
+            }
+        }
+        if waiting.isEmpty {
+            sweepTimer?.cancel()
+            sweepTimer = nil
+        }
+    }
+
+    public var waitingReplyCount: Int { queue.sync { waiting.values.filter { $0.isOpen }.count } }
+
+    public func setReplyTimeout(_ seconds: TimeInterval) {
+        queue.async { self.replyTimeout = max(1, seconds) }
     }
 
     static func readMessage(from fd: Int32, deadline: Date) -> Data? {
