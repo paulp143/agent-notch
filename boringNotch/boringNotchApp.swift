@@ -87,6 +87,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         cleanupDragDetectors()
         cleanupWindows()
         XPCHelperClient.shared.stopMonitoringAccessibilityAuthorization()
+        MainActor.assumeIsolated { AgentStatusManager.shared.stop() }
     }
 
     @MainActor
@@ -435,6 +436,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showOnboardingWindow(step: .musicPermission)
             }
         }
+
+        Task { @MainActor in AgentStatusManager.shared.start() }
 
         previousScreens = NSScreen.screens
     }
