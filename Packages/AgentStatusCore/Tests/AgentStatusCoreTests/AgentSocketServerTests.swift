@@ -190,6 +190,22 @@ func openHalfClosedClient(_ message: Data, path: String) -> Int32 {
     return fd
 }
 
+/// Connects and sends a partial message without a newline, keeping the connection open. Returns the descriptor (-1 on failure).
+func openPartialClient(_ path: String) -> Int32 {
+    guard var address = try? AgentSocketServer.makeAddress(path) else { return -1 }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return -1 }
+    let connected = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard connected == 0 else { close(fd); return -1 }
+    let partial = Array("AGENTNOTCH/1 -".utf8)
+    _ = partial.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+    return fd
+}
+
 final class AgentSocketServerTests: XCTestCase {
     func makeDir() throws -> URL {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ansc-\(UUID().uuidString.prefix(8))")
@@ -484,5 +500,134 @@ final class AgentSocketServerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
         XCTAssertFalse(server.isRunning)
         server.stop()
+    }
+
+    func makeLimitServer(_ dir: URL, inbox: Inbox, maxConcurrent: Int, readTimeout: TimeInterval) throws -> AgentSocketServer {
+        let server = AgentSocketServer(socketURL: dir.appendingPathComponent("agent.sock"),
+                                       maxConcurrentConnections: maxConcurrent,
+                                       readTimeout: readTimeout) { data, _ in inbox.add(data) }
+        addTeardownBlock {
+            server.stop()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try server.start()
+        return server
+    }
+
+    func testDefaultConnectionLimitIs32() {
+        XCTAssertEqual(AgentSocketServer.defaultMaxConcurrentConnections, 32)
+    }
+
+    func testFullConnectionLimitDropsAndCounts() throws {
+        let dir = try makeDir()
+        let inbox = Inbox(expectedSessionID: "lim-c")
+        let server = try makeLimitServer(dir, inbox: inbox, maxConcurrent: 1, readTimeout: 2)
+        let path = dir.appendingPathComponent("agent.sock").path
+
+        let partial = openPartialClient(path)
+        XCTAssertGreaterThanOrEqual(partial, 0)
+        Thread.sleep(forTimeInterval: 0.3)
+        let reply = sendAndReadReply(Data("AGENTNOTCH/1 -\n{\"session_id\":\"lim-b\",\"hook_event_name\":\"Stop\"}\n".utf8), to: path)
+        XCTAssertEqual(reply, Data())
+        XCTAssertEqual(server.dropCount(.connectionLimit), 1)
+        XCTAssertFalse(inbox.items.contains { (try? HookWireProtocol.parse($0))?.sessionID == "lim-b" })
+        close(partial)
+    }
+
+    func testReadTimeoutClosesAndReleasesSlot() throws {
+        let dir = try makeDir()
+        let inbox = Inbox(expectedSessionID: "slot-ok")
+        let server = try makeLimitServer(dir, inbox: inbox, maxConcurrent: 1, readTimeout: 0.3)
+        let path = dir.appendingPathComponent("agent.sock").path
+
+        let partial = openPartialClient(path)
+        XCTAssertGreaterThanOrEqual(partial, 0)
+        defer { close(partial) }
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        _ = setsockopt(partial, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var byte: UInt8 = 0
+        XCTAssertEqual(recv(partial, &byte, 1, 0), 0) // server closes after the read timeout
+
+        XCTAssertEqual(server.dropCount(.readFailed), 1)
+        sendRaw(Data("AGENTNOTCH/1 -\n{\"session_id\":\"slot-ok\",\"hook_event_name\":\"Stop\"}\n".utf8), to: path)
+        wait(for: [inbox.validArrived], timeout: 3)
+    }
+
+    func testSlotReleasedAfterEachOneWayMessage() throws {
+        let dir = try makeDir()
+        let inbox = Inbox(expectedSessionID: "seq-1")
+        let server = try makeLimitServer(dir, inbox: inbox, maxConcurrent: 1, readTimeout: 2)
+        let path = dir.appendingPathComponent("agent.sock").path
+
+        for index in 1...3 {
+            let message = Data("AGENTNOTCH/1 -\n{\"session_id\":\"seq-\(index)\",\"hook_event_name\":\"Stop\"}\n".utf8)
+            XCTAssertEqual(sendAndReadReply(message, to: path), Data())
+        }
+        XCTAssertEqual(inbox.items.count, 3)
+        XCTAssertEqual(server.dropCount(.connectionLimit), 0)
+    }
+
+    func testEmptyConnectionIsNotADrop() throws {
+        let dir = try makeDir()
+        let inbox = Inbox(expectedSessionID: "empty-ok")
+        let server = try makeLimitServer(dir, inbox: inbox, maxConcurrent: 8, readTimeout: 2)
+        let path = dir.appendingPathComponent("agent.sock").path
+
+        sendRaw(Data(), to: path)
+        sendRaw(Data("AGENTNOTCH/1 -\n{\"session_id\":\"empty-ok\",\"hook_event_name\":\"Stop\"}\n".utf8), to: path)
+        wait(for: [inbox.validArrived], timeout: 3)
+        XCTAssertEqual(server.dropCount(.readFailed), 0)
+    }
+
+    func testAcceptErrorClassification() {
+        XCTAssertEqual(AgentSocketServer.classifyAcceptError(EAGAIN), .drained)
+        XCTAssertEqual(AgentSocketServer.classifyAcceptError(EWOULDBLOCK), .drained)
+        XCTAssertEqual(AgentSocketServer.classifyAcceptError(EINTR), .retry)
+        XCTAssertEqual(AgentSocketServer.classifyAcceptError(ECONNABORTED), .retry)
+        for code in [EMFILE, ENFILE, ENOBUFS, ENOMEM, EBADF] {
+            XCTAssertEqual(AgentSocketServer.classifyAcceptError(code), .exhausted)
+        }
+    }
+
+    func testConfigureClientSetsCloexecAndBlocking() throws {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        defer { close(fds[0]); close(fds[1]) }
+        _ = fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK)
+
+        AgentSocketServer.configureClient(fds[0], readTimeout: 1.5)
+
+        XCTAssertNotEqual(fcntl(fds[0], F_GETFD) & FD_CLOEXEC, 0)
+        XCTAssertEqual(fcntl(fds[0], F_GETFL) & O_NONBLOCK, 0)
+        var timeout = timeval()
+        var length = socklen_t(MemoryLayout<timeval>.size)
+        XCTAssertEqual(getsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, &length), 0)
+        XCTAssertEqual(timeout.tv_sec, 1)
+        XCTAssertEqual(timeout.tv_usec, 500_000)
+        var noSigPipe: Int32 = 0
+        length = socklen_t(MemoryLayout<Int32>.size)
+        XCTAssertEqual(getsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, &length), 0)
+        XCTAssertEqual(noSigPipe, 1)
+    }
+
+    func testStopWhileAcceptPausedDoesNotCrash() throws {
+        let dir = try makeDir()
+        let server = makeServer(dir)
+        try server.start()
+        server.simulateAcceptExhaustionForTesting()
+        server.stop()
+        XCTAssertFalse(server.isRunning)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("agent.sock").path))
+    }
+
+    func testAcceptResumesAfterPause() throws {
+        let dir = try makeDir()
+        let inbox = Inbox(expectedSessionID: "resume-ok")
+        let server = makeServer(dir, inbox: inbox)
+        try server.start()
+        server.simulateAcceptExhaustionForTesting()
+        sendRaw(Data("AGENTNOTCH/1 -\n{\"session_id\":\"resume-ok\",\"hook_event_name\":\"Stop\"}\n".utf8),
+                to: dir.appendingPathComponent("agent.sock").path)
+        wait(for: [inbox.validArrived], timeout: 3)
     }
 }

@@ -1,9 +1,10 @@
 import Darwin
 import Foundation
+import os
 
 /// Listens on a Unix domain socket and hands every complete message to `onMessage`
 /// (background queue). Version-1 messages are one-way. For version-2 messages (AGENTNOTCH/2, #12) `onMessage` also gets an
-/// AgentReplyChannel; the connection then waits without holding a read slot until it is answered, cancelled, times out, the hook goes away or the server stops. `onReplyClosed` runs once per channel on an arbitrary queue and must not call back into the server synchronously.
+/// AgentReplyChannel; the connection then waits without holding a read slot until it is answered, cancelled, times out, the hook goes away or the server stops. `onReplyClosed` runs once per channel on an arbitrary queue and must not call back into the server synchronously. Dropped connections are counted and logged by reason only, never with content.
 public final class AgentSocketServer: @unchecked Sendable {
     public enum ServerError: Error, Equatable {
         case pathTooLong
@@ -11,6 +12,16 @@ public final class AgentSocketServer: @unchecked Sendable {
         case notASocket
         case posix(call: String, code: Int32)
     }
+
+    public static let defaultMaxConcurrentConnections = 32
+    public enum DropReason: String, Sendable, CaseIterable {
+        case connectionLimit   // all read slots busy: event lost
+        case readFailed        // timeout, oversize or read error before a complete message
+        case foreignPeer       // other uid
+    }
+    enum AcceptOutcome: Equatable { case drained, retry, exhausted }
+    static let acceptPauseInterval: DispatchTimeInterval = .milliseconds(500)
+    private static let log = Logger(subsystem: "com.agentnotch.app", category: "agent-socket")
 
     private let socketURL: URL
     private let readTimeout: TimeInterval
@@ -26,10 +37,12 @@ public final class AgentSocketServer: @unchecked Sendable {
     private var replyTimeout: TimeInterval
     private var waiting: [UUID: AgentReplyChannel] = [:]
     private var sweepTimer: DispatchSourceTimer?
+    private var acceptPaused = false
+    private var drops: [DropReason: Int] = [:]
 
     public init(
         socketURL: URL,
-        maxConcurrentConnections: Int = 8,
+        maxConcurrentConnections: Int = AgentSocketServer.defaultMaxConcurrentConnections,
         readTimeout: TimeInterval = 2,
         replyTimeout: TimeInterval = 57,
         maxWaitingReplies: Int = 32,
@@ -49,10 +62,13 @@ public final class AgentSocketServer: @unchecked Sendable {
         sweepTimer?.cancel()
         for channel in waiting.values { channel.close(reason: .serverStopped) }
         source?.cancel()
+        if acceptPaused { source?.resume() }
         if let path = boundPath { unlink(path) }
     }
 
     public var isRunning: Bool { queue.sync { listenFD >= 0 } }
+
+    public func dropCount(_ reason: DropReason) -> Int { queue.sync { drops[reason, default: 0] } }
 
     /// Synchronous. Must not be called from the server's own queue.
     public func start() throws {
@@ -117,6 +133,7 @@ public final class AgentSocketServer: @unchecked Sendable {
     private func stopLocked() {
         guard listenFD >= 0 else { return }
         source?.cancel() // cancel handler closes the fd
+        if acceptPaused { source?.resume(); acceptPaused = false } // a suspended source never runs its cancel handler and must not be released
         source = nil
         listenFD = -1
         if let path = boundPath {
@@ -139,32 +156,79 @@ public final class AgentSocketServer: @unchecked Sendable {
     }
 
     private func acceptPending() {
-        while listenFD >= 0 {
+        while listenFD >= 0 && !acceptPaused {
             let client = accept(listenFD, nil, nil)
-            if client < 0 { return } // EAGAIN or error: wait for the next event
-            dispatch(client)
+            if client >= 0 { dispatch(client); continue }
+            switch Self.classifyAcceptError(errno) {
+            case .retry: continue
+            case .drained: return
+            case .exhausted: pauseAcceptingLocked(); return // no busy loop on EMFILE/ENFILE
+            }
         }
+    }
+
+    static func classifyAcceptError(_ code: Int32) -> AcceptOutcome {
+        switch code {
+        case EAGAIN, EWOULDBLOCK: return .drained
+        case EINTR, ECONNABORTED: return .retry
+        default: return .exhausted
+        }
+    }
+
+    static func configureClient(_ fd: Int32, readTimeout: TimeInterval) {
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) }
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        let seconds = Int(readTimeout)
+        let micros = Int32((readTimeout - Double(seconds)) * 1_000_000)
+        var timeout = timeval(tv_sec: seconds, tv_usec: micros)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
+    }
+
+    private func recordDropLocked(_ reason: DropReason) {
+        drops[reason, default: 0] += 1
+        Self.log.error("Dropped hook connection: \(reason.rawValue, privacy: .public)")
+    }
+
+    /// Called from worker threads only.
+    private func recordDrop(_ reason: DropReason) {
+        queue.sync { recordDropLocked(reason) }
+    }
+
+    private func pauseAcceptingLocked() {
+        guard let source, !acceptPaused else { return }
+        acceptPaused = true
+        source.suspend()
+        Self.log.error("Accept paused: descriptor limit")
+        queue.asyncAfter(deadline: .now() + Self.acceptPauseInterval) { [weak self] in self?.resumeAcceptingLocked() }
+    }
+
+    private func resumeAcceptingLocked() {
+        guard acceptPaused else { return }
+        acceptPaused = false
+        source?.resume()
+    }
+
+    func simulateAcceptExhaustionForTesting() {
+        queue.sync { pauseAcceptingLocked() }
     }
 
     private func dispatch(_ client: Int32) {
         var uid: uid_t = 0
         var gid: gid_t = 0
         guard getpeereid(client, &uid, &gid) == 0, uid == getuid() else {
+            recordDropLocked(.foreignPeer)
             close(client)
             return
         }
-        let flags = fcntl(client, F_GETFL)
-        if flags >= 0 { _ = fcntl(client, F_SETFL, flags & ~O_NONBLOCK) }
-        var one: Int32 = 1
-        _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        let seconds = Int(readTimeout)
-        let micros = Int32((readTimeout - Double(seconds)) * 1_000_000)
-        var timeout = timeval(tv_sec: seconds, tv_usec: micros)
-        _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
-        _ = setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
+        Self.configureClient(client, readTimeout: readTimeout)
 
         guard connectionSlots.wait(timeout: .now()) == .success else {
+            recordDropLocked(.connectionLimit)
             close(client)
             return
         }
@@ -172,18 +236,22 @@ public final class AgentSocketServer: @unchecked Sendable {
         let slots = connectionSlots
         let handler = onMessage
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            defer { slots.signal() }
-            guard let data = Self.readMessage(from: client, deadline: deadline), !data.isEmpty else {
+            let read = Self.readMessage(from: client, deadline: deadline)
+            guard let data = read, !data.isEmpty else {
+                // `read == nil` means timeout, oversize or read error. An empty message (EOF probe such as canConnect) is not a drop.
+                if read == nil { self?.recordDrop(.readFailed) }
+                slots.signal()
                 close(client)
                 return
             }
             if HookWireProtocol.expectsReply(data), let channel = self?.makeReplyChannel(for: client) {
-                handler(data, channel) // the channel owns `client` now; the read slot is released by defer
+                slots.signal()
+                handler(data, channel) // the channel owns `client` now
                 return
             }
-            // Hand over before closing: the hook (nc) only exits after close, so events keep their order.
             handler(data, nil)
-            close(client)
+            slots.signal() // before close: the next hook can take the slot as soon as this one sees EOF
+            close(client) // Hand over before closing: the hook (nc) only exits after close, so events keep their order.
         }
     }
 
