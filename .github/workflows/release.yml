@@ -29,7 +29,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require tag on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "::error::tag $TAG is not an ancestor of main"; exit 1; }
       - name: Select Xcode
         run: |
           XCODE_PATH="/Applications/Xcode_${XCODE_VERSION}.app"

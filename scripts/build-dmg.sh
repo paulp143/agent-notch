@@ -19,7 +19,8 @@ xcodebuild build -project "$ROOT/boringNotch.xcodeproj" -scheme boringNotch -con
   ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 # Checks: identity, version, architectures, signature
-[ "$($PB -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = "$BUNDLE_ID" ]
+[ "$($PB -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = "$BUNDLE_ID" ] \
+  || { echo "error: unexpected bundle identifier" >&2; exit 1; }
 [ "$($PB -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION" ] \
   || { echo "error: MARKETING_VERSION does not match $VERSION" >&2; exit 1; }
 EXEC="$($PB -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
@@ -28,10 +29,11 @@ ARCHS="$(lipo -archs "$APP/Contents/MacOS/$EXEC")"
 codesign --verify --deep --strict --verbose=2 "$APP"
 # Capture first: "codesign | grep -q" can end with SIGPIPE (141) under pipefail, once grep has matched.
 SIGN_INFO="$(codesign -dv "$APP" 2>&1)"
-grep -q 'Signature=adhoc' <<<"$SIGN_INFO"
-grep -q 'flags=.*runtime' <<<"$SIGN_INFO"
+grep -q 'Signature=adhoc' <<<"$SIGN_INFO" || { echo "error: app is not ad-hoc signed" >&2; exit 1; }
+grep -q 'flags=.*runtime' <<<"$SIGN_INFO" || { echo "error: hardened runtime flag missing" >&2; exit 1; }
 ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
-grep -q 'com.apple.security.automation.apple-events' <<<"$ENTITLEMENTS"
+grep -q 'com.apple.security.automation.apple-events' <<<"$ENTITLEMENTS" \
+  || { echo "error: apple-events entitlement missing" >&2; exit 1; }
 if $PB -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist" >/dev/null 2>&1; then echo "error: SUPublicEDKey present" >&2; exit 1; fi
 # DMG: app + /Applications link
 mkdir -p "$STAGING"
