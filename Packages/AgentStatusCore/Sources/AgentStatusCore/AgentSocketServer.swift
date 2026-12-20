@@ -190,8 +190,12 @@ public final class AgentSocketServer: @unchecked Sendable {
     }
 
     private func recordDropLocked(_ reason: DropReason) {
-        drops[reason, default: 0] += 1
-        Self.log.error("Dropped hook connection: \(reason.rawValue, privacy: .public)")
+        let count = drops[reason, default: 0] + 1
+        drops[reason] = count
+        // Throttled: log the first drop and then every 100th, so a flood cannot flood the log (counts only, no content).
+        if count == 1 || count % 100 == 0 {
+            Self.log.error("Dropped hook connection: \(reason.rawValue, privacy: .public) (total \(count, privacy: .public))")
+        }
     }
 
     /// Called from worker threads only.
