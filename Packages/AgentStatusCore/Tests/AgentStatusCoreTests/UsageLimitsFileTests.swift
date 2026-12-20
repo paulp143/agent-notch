@@ -43,4 +43,16 @@ final class UsageLimitsFileTests: XCTestCase {
         XCTAssertEqual(UsageLimitsFile.load(from: url), limits)
         XCTAssertTrue(UsageLimitsFile.load(from: url.deletingLastPathComponent().appendingPathComponent("missing.json")).isEmpty)
     }
+
+    func testPartialFileKeepsValidWindowAndClamps() {
+        let data = Data(#"{"version":1,"fiveHour":{"usedPercentage":500,"resetsAt":1797759000},"sevenDay":{"usedPercentage":10,"resetsAt":4102444800}}"#.utf8)
+        let decoded = UsageLimitsFile.decode(data)
+        XCTAssertEqual(decoded.fiveHour?.usedPercentage, 100)
+        XCTAssertNil(decoded.sevenDay)
+    }
+
+    func testSaveToMissingDirectoryThrows() throws {
+        let url = try makeDir().appendingPathComponent("missing", isDirectory: true).appendingPathComponent(UsageLimitsFile.fileName)
+        XCTAssertThrowsError(try UsageLimitsFile.save(limits, to: url))
+    }
 }

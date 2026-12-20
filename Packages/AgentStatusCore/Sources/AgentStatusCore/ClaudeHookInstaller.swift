@@ -91,25 +91,39 @@ public struct ClaudeHookInstaller {
     /// Returns the backup URL, or nil when nothing changed or settings.json did not exist.
     @discardableResult
     public func install(now: Date = Date()) throws -> URL? {
+        try requireReadableOriginalFile()
         try ensureHookScript()
         let commands = hookCommands
         let statusLineCommand = self.statusLineCommand
         let socketPath = paths.socketURL.path
         let stored = loadStoredOriginal()
         return try rewriteSettings(now: now) { root in
-            // Side effects on purpose: they run only after settings.json parsed and before it is written.
+            // Everything that can fail runs first (the hooks merge throws on an invalid settings.json).
+            // The side effects come last, so a failed install leaves the saved original and the script untouched.
             let original = ClaudeSettingsStatusLine.originalForInstall(root: root, stored: stored)
+            let hooked = try ClaudeSettingsHooks.installing(into: root, commands: commands)
+            let updated = ClaudeSettingsStatusLine.installing(into: hooked, command: statusLineCommand, original: original)
             try saveStoredOriginal(original)
             try writeScript(StatusLineScript.contents(socketPath: socketPath, foreignCommand: original.foreignCommand),
                             to: paths.statusLineScriptURL)
-            let hooked = try ClaudeSettingsHooks.installing(into: root, commands: commands)
-            return ClaudeSettingsStatusLine.installing(into: hooked, command: statusLineCommand, original: original)
+            return updated
+        }
+    }
+
+    /// A present but unreadable statusline-original.json is neither overwritten nor ignored: that could lose
+    /// the user's original statusLine. Nothing is changed until the file is fixed or moved aside.
+    func requireReadableOriginalFile() throws {
+        let url = paths.statusLineOriginalURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard let data = try? Data(contentsOf: url), StatusLineOriginalFile.isValid(data) else {
+            throw HookInstallerError.io("\(url.lastPathComponent) is unreadable. Nothing was changed; move the file aside to continue.")
         }
     }
 
     /// Removes only Agent Notch entries (hooks and statusLine, restoring the original), then deletes the scripts and the saved usage state.
     @discardableResult
     public func uninstall(now: Date = Date()) throws -> URL? {
+        try requireReadableOriginalFile()
         let stored = loadStoredOriginal()
         let backup = try rewriteSettings(now: now) { root in
             let unhooked = try ClaudeSettingsHooks.uninstalling(from: root)

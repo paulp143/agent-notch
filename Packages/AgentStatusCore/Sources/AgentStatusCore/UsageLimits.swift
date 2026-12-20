@@ -111,8 +111,9 @@ public struct UsageLimitsStore: Equatable, Sendable {
         let delta = incoming.resetsAt.timeIntervalSince(current.resetsAt)
         if delta > sameWindowTolerance { return incoming }
         if delta < -sameWindowTolerance { return current }
+        // Within the same window the later reset time wins, so an older report cannot move it back.
         return UsageLimitWindow(usedPercentage: max(current.usedPercentage, incoming.usedPercentage),
-                                resetsAt: incoming.resetsAt)
+                                resetsAt: max(current.resetsAt, incoming.resetsAt))
     }
 }
 
@@ -171,4 +172,7 @@ public struct UsageLimitIndicator: Equatable, Sendable {
     public let kind: UsageLimitKind
     public let window: UsageLimitWindow
     public let level: UsageLimitLevel
+
+    /// At or above the threshold: the closed notch shows it before music.
+    public var isAlert: Bool { level != .normal }
 }

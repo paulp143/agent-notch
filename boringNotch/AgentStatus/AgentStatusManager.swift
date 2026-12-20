@@ -73,10 +73,7 @@ final class AgentStatusManager: ObservableObject {
     }
 
     /// A limit is at or above its threshold: shown before music.
-    var showsUsageAlert: Bool {
-        guard let level = usageClosedIndicator?.level else { return false }
-        return level != .normal
-    }
+    var showsUsageAlert: Bool { usageClosedIndicator?.isAlert ?? false }
 
     /// Something to show at all (also below the threshold in mode "when idle").
     var showsUsageIndicator: Bool { usageClosedIndicator != nil }

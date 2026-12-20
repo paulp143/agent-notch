@@ -41,6 +41,13 @@ public enum StatusLineOriginalFile {
     public static let fileName = "statusline-original.json"
     public static let version = 1
 
+    /// Empty data or a well-formed file with an "originals" map. Anything else must not be overwritten.
+    public static func isValid(_ data: Data) -> Bool {
+        if data.isEmpty { return true }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return root["originals"] is [String: Any]
+    }
+
     /// Missing, empty or corrupt data is an empty map; never throws.
     public static func decode(_ data: Data?) -> [String: StatusLineOriginal] {
         guard let data, !data.isEmpty,

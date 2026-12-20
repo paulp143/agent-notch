@@ -70,7 +70,7 @@ Xcode-Projekt nicht per IDE-Speichern umschreiben lassen. Ändert ein Build `bor
 - Agent Notch sendet **keine** Daten ins Netz. Keine Telemetrie, keine Analytics-Bibliotheken, keine Netzwerkzugriffe.
 - Prompts, Befehle, Dateiinhalte und Session-Daten werden nicht gespeichert, nicht protokolliert und nicht weitergegeben. Das gilt auch für Fehlermeldungen.
 - Aus der Statusline übernimmt die App ausschließlich `rate_limits`. Alle anderen Felder werden nicht gelesen.
-- Gespeichert wird nur, was die App zur Anzeige braucht: letzter Stand der Nutzungslimits (Prozent und Reset-Zeit) und die eigenen Einträge in `settings.json`.
+- Gespeichert wird nur, was die App zur Anzeige und zur Wiederherstellung braucht: letzter Stand der Nutzungslimits (Prozent und Reset-Zeit), die eigenen Einträge in `settings.json` und die bisherige fremde Statusline des Nutzers. Die fremde Statusline steht lokal in `statusline-original.json` und im Statusline-Skript, damit sie exakt wiederhergestellt und weiter ausgeführt werden kann. Beides liegt im Support-Ordner (0600 bzw. 0700) und wird bei der Deinstallation entfernt.
 - Das Repo ist **öffentlich**. Keine Geheimnisse, keine persönlichen Daten, keine absoluten Pfade wie `/Users/…`, keine privaten E-Mail-Adressen in Code, Doku, Issues, PRs oder Commits.
 
 ## Workflow

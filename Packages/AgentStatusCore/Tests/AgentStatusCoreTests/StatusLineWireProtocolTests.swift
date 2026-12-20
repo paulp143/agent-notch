@@ -66,4 +66,43 @@ final class StatusLineWireProtocolTests: XCTestCase {
             XCTAssertEqual(error as? HookWireError, .badMagic)
         }
     }
+
+    func testSizeLimitIsInclusive() throws {
+        let header = StatusLineWireProtocol.magic + "\n"
+        let open = #"{"p":""#
+        let close = #""}"#
+        // Total = header + open + padding + close + trailing newline.
+        let padding = StatusLineWireProtocol.maxMessageBytes - header.utf8.count - open.utf8.count - close.utf8.count - 1
+        let exact = Data((header + open + String(repeating: "a", count: padding) + close + "\n").utf8)
+        XCTAssertEqual(exact.count, StatusLineWireProtocol.maxMessageBytes)
+        XCTAssertNoThrow(try StatusLineWireProtocol.parse(exact))
+        XCTAssertThrowsError(try StatusLineWireProtocol.parse(exact + Data("a".utf8))) { error in
+            XCTAssertEqual(error as? StatusLineWireError, .tooLarge)
+        }
+    }
+
+    func testHeaderLongerThanLimitIsRejected() {
+        let longHeader = String(repeating: "A", count: HookWireProtocol.maxHeaderBytes + 1)
+        XCTAssertThrowsError(try StatusLineWireProtocol.parse(message("{}", header: longHeader))) { error in
+            XCTAssertEqual(error as? StatusLineWireError, .missingHeader)
+        }
+    }
+
+    func testCarriageReturnInHeaderIsNotMagic() {
+        // Pinned: only spaces are trimmed, so a CRLF line ending does not match the magic.
+        XCTAssertFalse(StatusLineWireProtocol.isStatusLineMessage(message("{}", header: StatusLineWireProtocol.magic + "\r")))
+    }
+
+    func testWrongTypesAreIgnored() throws {
+        XCTAssertNil(try StatusLineWireProtocol.parse(message(#"{"rate_limits":"x"}"#)))
+        XCTAssertNil(try StatusLineWireProtocol.parse(message(#"{"rate_limits":{"five_hour":{"used_percentage":"50","resets_at":1797759000}}}"#)))
+    }
+
+    func testPercentageIsClampedAndMillisecondsRejected() throws {
+        let high = try XCTUnwrap(try StatusLineWireProtocol.parse(message(#"{"rate_limits":{"five_hour":{"used_percentage":150,"resets_at":1797759000}}}"#)))
+        XCTAssertEqual(high.fiveHour?.usedPercentage, 100)
+        let low = try XCTUnwrap(try StatusLineWireProtocol.parse(message(#"{"rate_limits":{"five_hour":{"used_percentage":-5,"resets_at":1797759000}}}"#)))
+        XCTAssertEqual(low.fiveHour?.usedPercentage, 0)
+        XCTAssertNil(try StatusLineWireProtocol.parse(message(#"{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":1797759000000}}}"#)))
+    }
 }

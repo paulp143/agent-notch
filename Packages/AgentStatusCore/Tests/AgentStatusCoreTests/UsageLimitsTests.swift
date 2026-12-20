@@ -118,4 +118,61 @@ final class UsageLimitsTests: XCTestCase {
         XCTAssertEqual(tie.closedIndicator(mode: .whenIdle, thresholds: thresholds)?.kind, .fiveHour)
         XCTAssertNil(UsageLimits.empty.closedIndicator(mode: .whenIdle, thresholds: thresholds))
     }
+
+    func testClosedIndicatorEdgeCases() {
+        let both80 = UsageLimitThresholds(fiveHour: 80, sevenDay: 80)
+
+        // Tie at the threshold: the 5-hour window wins.
+        let tie = UsageLimits(fiveHour: window(80, inHours: 2), sevenDay: window(80, inHours: 50))
+        XCTAssertEqual(tie.closedIndicator(mode: .atWarning, thresholds: both80)?.kind, .fiveHour)
+
+        // Weekly limit exhausted beats a 5-hour warning.
+        let weekExhausted = UsageLimits(fiveHour: window(85, inHours: 2), sevenDay: window(100, inHours: 50))
+        let pick = weekExhausted.closedIndicator(mode: .atWarning, thresholds: both80)
+        XCTAssertEqual(pick?.kind, .sevenDay)
+        XCTAssertEqual(pick?.level, .exhausted)
+
+        // Per-kind thresholds: 5 h meets its threshold of 70, the week at 75 is below its threshold of 80.
+        let perKind = UsageLimits(fiveHour: window(70, inHours: 2), sevenDay: window(75, inHours: 50))
+        let perKindPick = perKind.closedIndicator(mode: .atWarning, thresholds: UsageLimitThresholds(fiveHour: 70, sevenDay: 80))
+        XCTAssertEqual(perKindPick?.kind, .fiveHour)
+        XCTAssertEqual(perKindPick?.level, .warning)
+
+        // Only one window known.
+        XCTAssertEqual(UsageLimits(sevenDay: window(60, inHours: 50)).closedIndicator(mode: .whenIdle, thresholds: both80)?.kind, .sevenDay)
+
+        // Mode never ignores even an exhausted window.
+        XCTAssertNil(UsageLimits(fiveHour: window(100, inHours: 2)).closedIndicator(mode: .never, thresholds: both80))
+    }
+
+    func testIndicatorIsAlertOnlyAtOrAboveThreshold() {
+        let below = UsageLimitIndicator(kind: .fiveHour, window: window(79, inHours: 2), level: .normal)
+        let above = UsageLimitIndicator(kind: .fiveHour, window: window(80, inHours: 2), level: .warning)
+        XCTAssertFalse(below.isAlert)
+        XCTAssertTrue(above.isAlert)
+    }
+
+    func testSameWindowToleranceBoundary() {
+        var store = UsageLimitsStore()
+        store.apply(UsageLimits(fiveHour: window(50, inHours: 2)), at: now)
+        // Exactly one hour later is still the same window (strict comparison).
+        store.apply(UsageLimits(fiveHour: window(10, inHours: 3)), at: now)
+        XCTAssertEqual(store.limits.fiveHour?.usedPercentage, 50)
+        XCTAssertEqual(store.limits.fiveHour?.resetsAt, now.addingTimeInterval(3 * 3600))
+        // Just over one hour later is a new window and replaces.
+        store.apply(UsageLimits(fiveHour: UsageLimitWindow(usedPercentage: 5, resetsAt: now.addingTimeInterval(4 * 3600 + 0.001))), at: now)
+        XCTAssertEqual(store.limits.fiveHour?.usedPercentage, 5)
+    }
+
+    func testInterleavedSessionsKeepMaximumAndLaterReset() {
+        var store = UsageLimitsStore()
+        store.apply(UsageLimits(fiveHour: window(10, inHours: 1)), at: now)
+        store.apply(UsageLimits(fiveHour: window(30, inHours: 1.6)), at: now)
+        XCTAssertEqual(store.limits.fiveHour?.usedPercentage, 30)
+        XCTAssertEqual(store.limits.fiveHour?.resetsAt, now.addingTimeInterval(1.6 * 3600))
+        // An older report from a stale session must neither lower the percentage nor move the reset time back.
+        store.apply(UsageLimits(fiveHour: window(12, inHours: 1)), at: now)
+        XCTAssertEqual(store.limits.fiveHour?.usedPercentage, 30)
+        XCTAssertEqual(store.limits.fiveHour?.resetsAt, now.addingTimeInterval(1.6 * 3600))
+    }
 }

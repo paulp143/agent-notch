@@ -234,4 +234,55 @@ final class ClaudeHookInstallerTests: XCTestCase {
         XCTAssertThrowsError(try fx.installer.install())
         XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.statusLineOriginalURL.path))
     }
+
+    func testInvalidHooksWritesNothing() throws {
+        let fx = try makeFixture()
+        let original = Data(#"{"hooks":"not-an-object","statusLine":{"type":"command","command":"~/sl.sh"}}"#.utf8)
+        try original.write(to: fx.settings)
+        XCTAssertThrowsError(try fx.installer.install()) { error in
+            XCTAssertEqual(error as? HookInstallerError, .settings(.hooksNotAnObject))
+        }
+        XCTAssertEqual(try Data(contentsOf: fx.settings), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.statusLineOriginalURL.path))
+    }
+
+    func testCorruptOriginalFileBlocksInstallAndUninstall() throws {
+        let fx = try makeFixture()
+        let settings = Data(#"{"model":"opus","statusLine":{"type":"command","command":"~/sl.sh"}}"#.utf8)
+        try settings.write(to: fx.settings)
+        try fx.installer.ensureHookScript()
+        try Data("{".utf8).write(to: fx.installer.paths.statusLineOriginalURL)
+        XCTAssertThrowsError(try fx.installer.install())
+        XCTAssertThrowsError(try fx.installer.uninstall())
+        XCTAssertEqual(try Data(contentsOf: fx.settings), settings)
+        XCTAssertEqual(try String(contentsOf: fx.installer.paths.statusLineOriginalURL, encoding: .utf8), "{")
+    }
+
+    func testMissingOriginalFileRemovesOwnEntryOnly() throws {
+        // Pinned behavior: without the saved original, uninstall removes our entry but cannot restore a foreign one.
+        // The settings.json backup still holds the user's statusLine.
+        let fx = try makeFixture()
+        try Data(#"{"model":"opus","statusLine":{"type":"command","command":"~/sl.sh"}}"#.utf8).write(to: fx.settings)
+        try fx.installer.install()
+        try FileManager.default.removeItem(at: fx.installer.paths.statusLineOriginalURL)
+        try fx.installer.uninstall()
+        let root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        let expected: [String: Any] = ["model": "opus"]
+        XCTAssertTrue(ClaudeSettingsHooks.isEqual(root, expected))
+    }
+
+    func testInstallAfterUserReplacedEntryAdoptsNewOriginal() throws {
+        let fx = try makeFixture()
+        try Data(#"{"model":"opus"}"#.utf8).write(to: fx.settings)
+        try fx.installer.install()
+        var root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        root["statusLine"] = ["type": "command", "command": "mine.sh"]
+        try ClaudeSettingsHooks.serialize(root).write(to: fx.settings)
+        try fx.installer.install()
+        XCTAssertEqual(try statusLine(fx)?["command"] as? String, fx.installer.statusLineCommand)
+        try fx.installer.uninstall()
+        let after = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        let expected: [String: Any] = ["model": "opus", "statusLine": ["type": "command", "command": "mine.sh"]]
+        XCTAssertTrue(ClaudeSettingsHooks.isEqual(after, expected))
+    }
 }

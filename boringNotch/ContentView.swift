@@ -84,7 +84,7 @@ struct ContentView: View {
         {
             chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20)
         } else if !coordinator.expandingView.show && vm.notchState == .closed
-            && agentStatus.showsUsageIndicator && !vm.hideOnClosed
+            && !(musicManager.isPlaying || !musicManager.isPlayerIdle) && agentStatus.showsUsageIndicator && !vm.hideOnClosed
         {
             chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20)
         } else if !coordinator.expandingView.show && vm.notchState == .closed
@@ -327,7 +327,7 @@ struct ContentView: View {
                               .frame(alignment: .center)
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && !vm.hideOnClosed && agentStatus.showsClosedIndicator {
                           AgentLiveActivity()
-                      } else if !coordinator.expandingView.show && vm.notchState == .closed && !vm.hideOnClosed && agentStatus.showsUsageIndicator {
+                      } else if !coordinator.expandingView.show && vm.notchState == .closed && !vm.hideOnClosed && !(musicManager.isPlaying || !musicManager.isPlayerIdle) && agentStatus.showsUsageIndicator {
                           UsageLimitLiveActivity()
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           BoringFaceAnimation()
