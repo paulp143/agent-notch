@@ -3,6 +3,7 @@
 //  boringNotch
 //
 //  Settings keys for the Claude Code agent status (Phase 2, #5).
+//  Usage limits (5-hour window, weekly limit) from the Claude Code status line.
 //
 
 import Defaults
@@ -17,4 +18,9 @@ extension Defaults.Keys {
     static let agentPermissionAutoOpen = Key<Bool>("agentPermissionAutoOpen", default: true)
     static let agentPermissionSound = Key<Bool>("agentPermissionSound", default: false)
     static let agentQuestionsEnabled = Key<Bool>("agentQuestionsEnabled", default: true)
+    static let agentUsageShowInAgentsTab = Key<Bool>("agentUsageShowInAgentsTab", default: true)
+    /// Raw value of ClosedNotchUsageMode.
+    static let agentUsageClosedNotchMode = Key<String>("agentUsageClosedNotchMode", default: "atWarning")
+    static let agentUsageFiveHourThreshold = Key<Double>("agentUsageFiveHourThreshold", default: 80)
+    static let agentUsageSevenDayThreshold = Key<Double>("agentUsageSevenDayThreshold", default: 80)
 }
