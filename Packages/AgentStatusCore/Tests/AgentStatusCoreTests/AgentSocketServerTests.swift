@@ -526,9 +526,15 @@ final class AgentSocketServerTests: XCTestCase {
 
         let partial = openPartialClient(path)
         XCTAssertGreaterThanOrEqual(partial, 0)
-        Thread.sleep(forTimeInterval: 0.3)
+        // No fixed sleep: the kernel backlog is FIFO and the server accepts serially, so connection A
+        // always holds the only slot before connection B is handled. B's reply (EOF) arrives only after
+        // the drop was recorded; the bounded poll below just guards against scheduling jitter.
         let reply = sendAndReadReply(Data("AGENTNOTCH/1 -\n{\"session_id\":\"lim-b\",\"hook_event_name\":\"Stop\"}\n".utf8), to: path)
         XCTAssertEqual(reply, Data())
+        let pollDeadline = Date().addingTimeInterval(3)
+        while server.dropCount(.connectionLimit) < 1 && Date() < pollDeadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
         XCTAssertEqual(server.dropCount(.connectionLimit), 1)
         XCTAssertFalse(inbox.items.contains { (try? HookWireProtocol.parse($0))?.sessionID == "lim-b" })
         close(partial)
