@@ -34,7 +34,8 @@ public struct ClaudeHookInstaller {
         StatusLineOriginalFile.decode(try? Data(contentsOf: paths.statusLineOriginalURL))[settingsKey]
     }
 
-    /// nil removes the entry; an empty map deletes the file. Written atomically, 0600.
+    /// nil removes the entry; an empty map deletes the file. Written atomically, 0600. The map doubles as the install registry:
+    /// each key is a settings.json that uses the shared scripts (#29).
     func saveStoredOriginal(_ original: StatusLineOriginal?) throws {
         let fm = FileManager.default
         var originals = StatusLineOriginalFile.decode(try? Data(contentsOf: paths.statusLineOriginalURL))
@@ -120,7 +121,30 @@ public struct ClaudeHookInstaller {
         }
     }
 
-    /// Removes only Agent Notch entries (hooks and statusLine, restoring the original), then deletes the scripts and the saved usage state.
+    /// True when root has an own hook handler or our statusLine entry.
+    static func referencesAgentNotch(_ root: [String: Any]) -> Bool {
+        if ClaudeSettingsStatusLine.isOwn(root[ClaudeSettingsStatusLine.key]) { return true }
+        guard let hooks = root["hooks"] as? [String: Any] else { return false }
+        return hooks.values.contains { ClaudeSettingsHooks.handlers(in: $0).contains(where: ClaudeSettingsHooks.isOwnHandler) }
+    }
+
+    /// Resolved settings.json paths of other installations (keys of statusline-original.json) that still use the shared scripts.
+    /// Missing file: no. Unreadable or invalid JSON: yes (fail safe, the scripts stay). Sorted.
+    public func otherInstallations() -> [String] {
+        let registry = StatusLineOriginalFile.decode(try? Data(contentsOf: paths.statusLineOriginalURL))
+        return registry.keys
+            .filter { $0 != settingsKey && Self.stillUsesSharedFiles(at: URL(fileURLWithPath: $0)) }
+            .sorted()
+    }
+
+    private static func stillUsesSharedFiles(at settings: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: settings.path) else { return false }
+        guard let data = try? Data(contentsOf: settings), let root = try? ClaudeSettingsHooks.parse(data) else { return true }
+        return referencesAgentNotch(root)
+    }
+
+    /// Removes only Agent Notch entries (hooks and statusLine, restoring the original). The shared scripts, the saved
+    /// originals and the usage snapshot are deleted only when no other config directory still uses them (#29).
     @discardableResult
     public func uninstall(now: Date = Date()) throws -> URL? {
         try requireReadableOriginalFile()
@@ -129,11 +153,20 @@ public struct ClaudeHookInstaller {
             let unhooked = try ClaudeSettingsHooks.uninstalling(from: root)
             return ClaudeSettingsStatusLine.uninstalling(from: unhooked, original: stored)
         }
-        try? FileManager.default.removeItem(at: paths.hookScriptURL)
-        try? FileManager.default.removeItem(at: paths.permissionHookScriptURL)
-        try? FileManager.default.removeItem(at: paths.statusLineScriptURL)
         try? saveStoredOriginal(nil)
-        try? FileManager.default.removeItem(at: paths.usageLimitsURL)
+        let others = otherInstallations()
+        let fm = FileManager.default
+        if let remaining = others.first {
+            let original = StatusLineOriginalFile.decode(try? Data(contentsOf: paths.statusLineOriginalURL))[remaining]
+            try? writeScript(StatusLineScript.contents(socketPath: paths.socketURL.path, foreignCommand: original?.foreignCommand),
+                             to: paths.statusLineScriptURL)
+            return backup
+        }
+        try? fm.removeItem(at: paths.hookScriptURL)
+        try? fm.removeItem(at: paths.permissionHookScriptURL)
+        try? fm.removeItem(at: paths.statusLineScriptURL)
+        try? fm.removeItem(at: paths.statusLineOriginalURL)
+        try? fm.removeItem(at: paths.usageLimitsURL)
         return backup
     }
 
