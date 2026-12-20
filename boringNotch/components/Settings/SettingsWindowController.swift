@@ -92,6 +92,11 @@ class SettingsWindowController: NSWindowController {
         }
     }
     
+    func showWindow(selecting tab: String) {
+        SettingsNavigation.shared.selectedTab = tab
+        showWindow()
+    }
+
     override func close() {
         super.close()
         relinquishFocus()
@@ -103,6 +108,15 @@ class SettingsWindowController: NSWindowController {
         // Set app back to accessory mode immediately
         NSApp.setActivationPolicy(.accessory)
     }
+}
+
+/// Selected sidebar item of the settings window, so callers can open a specific page (#30).
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    static let shared = SettingsNavigation()
+    static let agentsTab = "Agents"
+    @Published var selectedTab = "General"
+    private init() {}
 }
 
 extension SettingsWindowController: NSWindowDelegate {
