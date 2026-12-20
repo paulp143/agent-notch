@@ -325,4 +325,52 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
         XCTAssertEqual(store.sessions["s1"]?.lastAction, "Needs input")
     }
+
+    func testRedactedActionShowsOnlyToolName() throws {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse, tool: "Bash", summary: "curl -H 'Authorization: x'"), at: t0)
+        let session = try XCTUnwrap(store.sessions["s1"])
+        XCTAssertEqual(session.lastActionRedacted, "Bash")
+        XCTAssertEqual(session.displayedAction(hidingDetails: false), "Bash: curl -H 'Authorization: x'")
+        XCTAssertEqual(session.displayedAction(hidingDetails: true), "Bash")
+    }
+
+    func testRedactedActionWithoutToolName() {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "Using a tool")
+    }
+
+    func testRedactedNotificationMessage() {
+        var store = AgentSessionStore()
+        store.apply(ev(.notification, type: "permission_prompt", message: "Send the secret?"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Send the secret?")
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "Needs input")
+    }
+
+    func testRedactedFollowsPlainActions() {
+        var store = AgentSessionStore()
+        store.apply(ev(.userPromptSubmit), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, store.sessions["s1"]?.lastAction)
+        store.apply(ev(.stop), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, store.sessions["s1"]?.lastAction)
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, store.sessions["s1"]?.lastAction)
+    }
+
+    func testRedactedAfterPermissionRefresh() {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        store.apply(ev(.postToolUse, tool: "Bash", summary: "rm -rf x"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Bash: rm -rf x")
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "Bash")
+    }
+
+    func testExpireResetsRedacted() {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse, tool: "Bash", summary: "ls"), at: t0)
+        store.expire(at: t0 + 1000)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "No recent activity")
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "No recent activity")
+    }
 }

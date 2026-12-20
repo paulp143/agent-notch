@@ -54,6 +54,7 @@ public struct AgentSessionStore: Equatable, Sendable {
         let createIfMissing: Bool
         let state: AgentState?
         let lastAction: String?
+        var redactedAction: String? = nil
     }
 
     static func effect(for event: HookEvent, existing: AgentSession?) -> Effect? {
@@ -70,13 +71,15 @@ public struct AgentSessionStore: Equatable, Sendable {
         case .userPromptSubmit:
             return Effect(createIfMissing: true, state: .working, lastAction: "Prompt submitted")
         case .preToolUse:
-            return Effect(createIfMissing: true, state: .working, lastAction: toolAction(event))
+            return Effect(createIfMissing: true, state: .working, lastAction: toolAction(event),
+                          redactedAction: redactedToolAction(event))
         case .postToolUse:
             if isOtherToolWhileWaiting(event, existing: existing) { return nil }
             // Leaving a permission prompt or question: replace "Needs permission" / "Asks a question".
             let refreshesAction = existing == nil || existing?.state == .waitingForInput
             return Effect(createIfMissing: true, state: .working,
-                          lastAction: refreshesAction ? toolAction(event) : nil)
+                          lastAction: refreshesAction ? toolAction(event) : nil,
+                          redactedAction: refreshesAction ? redactedToolAction(event) : nil)
         case .postToolUseFailure:
             if isOtherToolWhileWaiting(event, existing: existing) { return nil }
             return Effect(createIfMissing: true, state: .working,
@@ -87,7 +90,8 @@ public struct AgentSessionStore: Equatable, Sendable {
             return Effect(createIfMissing: true, state: .waitingForInput, lastAction: action)
         case .notification:
             guard let type = event.notificationType, waitingNotificationTypes.contains(type) else { return nil }
-            return Effect(createIfMissing: true, state: .waitingForInput, lastAction: event.message ?? "Needs input")
+            return Effect(createIfMissing: true, state: .waitingForInput, lastAction: event.message ?? "Needs input",
+                          redactedAction: "Needs input")
         case .stop:
             return Effect(createIfMissing: true, state: .done, lastAction: "Finished")
         case .stopFailure:
@@ -117,6 +121,8 @@ public struct AgentSessionStore: Equatable, Sendable {
         default: return "Using a tool"
         }
     }
+
+    static func redactedToolAction(_ event: HookEvent) -> String { event.toolName ?? "Using a tool" }
 
     /// Returns a change only when a session was created, removed or changed its state.
     @discardableResult
@@ -154,11 +160,15 @@ public struct AgentSessionStore: Equatable, Sendable {
             lastAction: effect.lastAction ?? "Session started",
             startedAt: now,
             lastEventAt: now,
-            terminalBundleID: event.terminalBundleID
+            terminalBundleID: event.terminalBundleID,
+            lastActionRedacted: effect.redactedAction ?? effect.lastAction ?? "Session started"
         )
         let oldState = existing?.state
         if let state = effect.state { session.state = state }
-        if let action = effect.lastAction { session.lastAction = action }
+        if let action = effect.lastAction {
+            session.lastAction = action
+            session.lastActionRedacted = effect.redactedAction ?? action
+        }
         if event.kind == .permissionRequest {
             session.pendingPermissionTool = event.toolName
         } else if session.state != .waitingForInput {
@@ -186,6 +196,7 @@ public struct AgentSessionStore: Equatable, Sendable {
             case .working where idle > policy.workingStaleAfter:
                 session.state = .done
                 session.lastAction = "No recent activity"
+                session.lastActionRedacted = "No recent activity"
                 sessions[id] = session
                 changes.append(AgentStateChange(sessionID: id, from: .working, to: .done))
             case .done where idle > policy.doneRemoveAfter:

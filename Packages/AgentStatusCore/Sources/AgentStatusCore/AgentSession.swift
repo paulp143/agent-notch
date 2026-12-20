@@ -12,6 +12,8 @@ public struct AgentSession: Identifiable, Equatable, Sendable {
     public var projectName: String
     public var state: AgentState
     public var lastAction: String
+    /// lastAction without commands, file names, patterns, hosts or notification texts (#28).
+    public var lastActionRedacted: String
     public var startedAt: Date
     public var lastEventAt: Date
     public var terminalBundleID: String?
@@ -25,17 +27,21 @@ public struct AgentSession: Identifiable, Equatable, Sendable {
         lastAction: String,
         startedAt: Date,
         lastEventAt: Date,
-        terminalBundleID: String?
+        terminalBundleID: String?,
+        lastActionRedacted: String? = nil
     ) {
         self.id = id
         self.cwd = cwd
         self.projectName = AgentSession.projectName(for: cwd)
         self.state = state
         self.lastAction = lastAction
+        self.lastActionRedacted = lastActionRedacted ?? lastAction
         self.startedAt = startedAt
         self.lastEventAt = lastEventAt
         self.terminalBundleID = terminalBundleID
     }
+
+    public func displayedAction(hidingDetails: Bool) -> String { hidingDetails ? lastActionRedacted : lastAction }
 
     /// Last path component of cwd, or "Claude Code" when unknown.
     public static func projectName(for cwd: String?) -> String {
