@@ -285,4 +285,46 @@ final class ClaudeHookInstallerTests: XCTestCase {
         let expected: [String: Any] = ["model": "opus", "statusLine": ["type": "command", "command": "mine.sh"]]
         XCTAssertTrue(ClaudeSettingsHooks.isEqual(after, expected))
     }
+
+    func testUninstallInvalidJSONWritesNothing() throws {
+        let fx = try makeFixture()
+        try fx.installer.install()
+        try Data("{".utf8).write(to: fx.settings)
+        XCTAssertThrowsError(try fx.installer.uninstall()) { error in
+            XCTAssertEqual(error as? HookInstallerError, .settings(.invalidJSON))
+        }
+        XCTAssertEqual(try String(contentsOf: fx.settings, encoding: .utf8), "{")
+        XCTAssertEqual(try backups(in: fx.config).count, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fx.installer.paths.hookScriptURL.path))
+    }
+
+    func testUninstallWithoutOwnEntriesChangesNothing() throws {
+        let fx = try makeFixture()
+        let original = Data("{\"model\":\"opus\"}".utf8)
+        try original.write(to: fx.settings)
+        XCTAssertNil(try fx.installer.uninstall())
+        XCTAssertEqual(try Data(contentsOf: fx.settings), original)
+        XCTAssertEqual(try backups(in: fx.config).count, 0)
+    }
+
+    func testUninstallKeepsForeignHooksAndFileMode() throws {
+        let fx = try makeFixture()
+        let foreign = Data("{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo hi\"}]}]}}".utf8)
+        try foreign.write(to: fx.settings)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: fx.settings.path)
+        try fx.installer.install()
+        try fx.installer.uninstall()
+        let root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        let handlers = (root["hooks"] as? [String: Any]).map { $0.values.flatMap { ClaudeSettingsHooks.handlers(in: $0) } } ?? []
+        XCTAssertTrue(handlers.contains { ($0 as? [String: Any])?["command"] as? String == "echo hi" })
+        XCTAssertFalse(handlers.contains(where: ClaudeSettingsHooks.isOwnHandler))
+        XCTAssertEqual(try permissions(fx.settings), 0o640)
+    }
+
+    func testUninstallMissingConfigDirectory() throws {
+        let fx = try makeFixture(createConfig: false)
+        XCTAssertThrowsError(try fx.installer.uninstall()) { error in
+            XCTAssertEqual(error as? HookInstallerError, .configDirectoryMissing(fx.config.path))
+        }
+    }
 }

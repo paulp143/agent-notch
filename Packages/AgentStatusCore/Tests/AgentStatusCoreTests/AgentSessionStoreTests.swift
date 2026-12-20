@@ -302,4 +302,27 @@ final class AgentSessionStoreTests: XCTestCase {
         store.apply(ev(.stop), at: t0 + 1802)
         XCTAssertEqual(store.sessions["s1"]?.state, .done)
     }
+
+    func testEveryEventKindHasDefinedOutcome() {
+        for kind in HookEventKind.allCases {
+            var store = AgentSessionStore()
+            store.apply(ev(kind, tool: "Bash"), at: t0)
+            let expected: AgentState?
+            // Exhaustive on purpose: a new HookEventKind must get an outcome here, or this does not compile.
+            switch kind {
+            case .sessionStart, .stop, .stopFailure: expected = .done
+            case .userPromptSubmit, .preToolUse, .postToolUse, .postToolUseFailure: expected = .working
+            case .permissionRequest: expected = .waitingForInput
+            case .notification, .subagentStop, .interrupt, .sessionEnd: expected = nil
+            }
+            XCTAssertEqual(store.sessions["s1"]?.state, expected, "\(kind.rawValue)")
+        }
+    }
+
+    func testNotificationWithoutMessage() {
+        var store = AgentSessionStore()
+        store.apply(ev(.notification, type: "permission_prompt"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Needs input")
+    }
 }
