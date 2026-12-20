@@ -18,7 +18,7 @@ public struct AgentPaths: Equatable, Sendable {
         supportDirectory.appendingPathComponent(StatusLineScript.fileName, isDirectory: false)
     }
     public var statusLineOriginalURL: URL {
-        supportDirectory.appendingPathComponent("statusline-original.json", isDirectory: false)
+        supportDirectory.appendingPathComponent(StatusLineOriginalFile.fileName, isDirectory: false)
     }
     public var usageLimitsURL: URL {
         supportDirectory.appendingPathComponent(UsageLimitsFile.fileName, isDirectory: false)
