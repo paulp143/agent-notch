@@ -231,6 +231,7 @@ final class AgentStatusManager: ObservableObject {
             lastInstallMessage = "Error: \(Self.describe(error))"
         }
         refreshHookStatus()
+        refreshOtherInstallations()
     }
 
     func uninstallHooks() {
@@ -243,10 +244,17 @@ final class AgentStatusManager: ObservableObject {
             lastInstallMessage = "Error: \(Self.describe(error))"
         }
         refreshHookStatus()
+        refreshOtherInstallations()
     }
 
+    /// Cheap status refresh. Does not touch `otherInstallations` (file reads), see `refreshOtherInstallations()`.
     func refreshHookStatus() {
         hookStatus = installer.status()
+    }
+
+    /// Reads the registry and other settings files, so call it only where the list is shown (Agents settings)
+    /// and after install/uninstall, never on the main-thread hot path of the session list.
+    func refreshOtherInstallations() {
         let others = installer.otherInstallations()
         if others != otherInstallations { otherInstallations = others }
     }

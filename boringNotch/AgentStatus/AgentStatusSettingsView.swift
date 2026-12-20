@@ -146,7 +146,7 @@ struct AgentStatusSettings: View {
                 }
                 HStack {
                     TextField("Config directory override", text: $configOverride)
-                        .onSubmit { manager.refreshHookStatus() }
+                        .onSubmit { manager.refreshHookStatus(); manager.refreshOtherInstallations() }
                     Button("Choose…") { chooseConfigDirectory() }
                 }
                 HStack {
@@ -167,7 +167,7 @@ struct AgentStatusSettings: View {
             }
         }
         .navigationTitle("Agents")
-        .onAppear { manager.refreshHookStatus() }
+        .onAppear { manager.refreshHookStatus(); manager.refreshOtherInstallations() }
     }
 
     private func chooseConfigDirectory() {
@@ -180,6 +180,7 @@ struct AgentStatusSettings: View {
         if panel.runModal() == .OK, let url = panel.url {
             configOverride = url.path
             manager.refreshHookStatus()
+            manager.refreshOtherInstallations()
         }
     }
 
