@@ -2,7 +2,7 @@
 
 macOS-Notch-App, die den Status von Claude-Code-Sessions in der Notch zeigt. Berechtigungsanfragen und Fragen von Claude Code lassen sich in der Notch beantworten, ohne ins Terminal zu wechseln. Fork von [boring.notch](https://github.com/TheBoredTeam/boring.notch). Agent Notch ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zu Anthropic oder TheBoredTeam.
 
-**Status:** Frühe Entwicklung, kein Release, keine automatischen Updates. Phasen 1–5 umgesetzt, Release v0.1.0 (ad-hoc signiert, nicht notarisiert). Offene Punkte stehen in den Issues des Repos.
+**Status:** Frühe Entwicklung, keine automatischen Updates. Phasen 1–5 umgesetzt, erster Release v0.1.0 vorbereitet (ad-hoc signiert, nicht notarisiert). Offene Punkte stehen in den Issues des Repos.
 
 ## Priorität
 

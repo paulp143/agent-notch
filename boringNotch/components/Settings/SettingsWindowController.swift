@@ -121,6 +121,7 @@ final class SettingsNavigation: ObservableObject {
 
 extension SettingsWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
+        SettingsNavigation.shared.selectedTab = "General" // next plain open starts on the first page again (#30)
         relinquishFocus()
     }
     
