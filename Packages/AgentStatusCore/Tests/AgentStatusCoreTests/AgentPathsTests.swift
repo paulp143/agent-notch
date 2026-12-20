@@ -9,6 +9,9 @@ final class AgentPathsTests: XCTestCase {
         XCTAssertEqual(paths.socketURL.path, "/Users/tester/Library/Application Support/AgentNotch/agent.sock")
         XCTAssertEqual(paths.hookScriptURL.lastPathComponent, "agent-notch-hook.sh")
         XCTAssertEqual(paths.permissionHookScriptURL.lastPathComponent, "agent-notch-permission-hook.sh")
+        XCTAssertEqual(paths.statusLineScriptURL.lastPathComponent, "agent-notch-statusline.sh")
+        XCTAssertEqual(paths.statusLineOriginalURL.lastPathComponent, "statusline-original.json")
+        XCTAssertEqual(paths.usageLimitsURL.lastPathComponent, "usage-limits.json")
         XCTAssertTrue(paths.socketPathFitsSunPath)
     }
 

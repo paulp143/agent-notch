@@ -14,6 +14,15 @@ public struct AgentPaths: Equatable, Sendable {
     public var permissionHookScriptURL: URL {
         supportDirectory.appendingPathComponent(PermissionHookScript.fileName, isDirectory: false)
     }
+    public var statusLineScriptURL: URL {
+        supportDirectory.appendingPathComponent(StatusLineScript.fileName, isDirectory: false)
+    }
+    public var statusLineOriginalURL: URL {
+        supportDirectory.appendingPathComponent("statusline-original.json", isDirectory: false)
+    }
+    public var usageLimitsURL: URL {
+        supportDirectory.appendingPathComponent(UsageLimitsFile.fileName, isDirectory: false)
+    }
     public var socketPathFitsSunPath: Bool { socketURL.path.utf8.count <= Self.maxSocketPathBytes }
 
     /// <home>/Library/Application Support/AgentNotch
