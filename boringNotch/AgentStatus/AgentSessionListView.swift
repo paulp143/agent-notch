@@ -6,10 +6,14 @@
 //
 
 import AgentStatusCore
+import Defaults
 import SwiftUI
 
 struct AgentSessionListView: View {
     @ObservedObject var manager = AgentStatusManager.shared
+    @Default(.agentUsageShowInAgentsTab) var showUsageInTab
+
+    private var showsUsageBars: Bool { showUsageInTab && !manager.usageLimits.isEmpty }
 
     var body: some View {
         Group {
@@ -22,27 +26,33 @@ struct AgentSessionListView: View {
                     // New identity per request: the click guard (isArmed) restarts for every request.
                     .id(request.id)
             } else if manager.sessions.isEmpty {
-                VStack(spacing: 8) {
-                    EmptyStateView(message: "No Claude Code sessions")
-                    if manager.hookStatus != .installed {
-                        Button("Set up hooks…") {
-                            SettingsWindowController.shared.showWindow()
+                VStack(spacing: 6) {
+                    if showsUsageBars { UsageLimitsBars() }
+                    VStack(spacing: 8) {
+                        EmptyStateView(message: "No Claude Code sessions")
+                        if manager.hookStatus != .installed {
+                            Button("Set up hooks…") {
+                                SettingsWindowController.shared.showWindow()
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.gray)
                         }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.gray)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(manager.sessions) { session in
-                            AgentSessionRow(session: session)
+                VStack(spacing: 6) {
+                    if showsUsageBars { UsageLimitsBars() }
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(manager.sessions) { session in
+                                AgentSessionRow(session: session)
+                            }
                         }
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
+                    .scrollIndicators(.never)
                 }
-                .scrollIndicators(.never)
             }
         }
         .onAppear { manager.refreshHookStatus() }

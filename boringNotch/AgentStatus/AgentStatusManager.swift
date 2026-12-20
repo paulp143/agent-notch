@@ -5,6 +5,7 @@
 //  Receives Claude Code hook events and publishes session state for the notch (#5).
 //  Phase 3 (#11): permission requests answered from the notch.
 //  Phase 4 (#15): Claude's questions (AskUserQuestion) answered from the notch.
+//  Usage limits from the Claude Code status line (5-hour window, weekly limit).
 //
 
 import AgentStatusCore
@@ -27,10 +28,13 @@ final class AgentStatusManager: ObservableObject {
     @Published private(set) var permissionRequests: [PermissionRequest] = []
     /// Increases for every new request that should open the notch (#14).
     @Published private(set) var autoOpenToken = 0
+    /// Latest account-wide usage limits from the Claude Code status line.
+    @Published private(set) var usageLimits: UsageLimits = .empty
 
     let paths = AgentPaths.standard()
 
     private var store = AgentSessionStore()
+    private var usageStore = UsageLimitsStore()
     private var permissionQueue = PermissionQueue()
     private var replyChannels: [UUID: AgentReplyChannel] = [:]
     private var server: AgentSocketServer?
@@ -52,6 +56,27 @@ final class AgentStatusManager: ObservableObject {
     var showsMusicBadge: Bool { showsClosedIndicator && !closedIndicator.isWaiting }
 
     var hasPendingPermissions: Bool { !permissionRequests.isEmpty }
+
+    var usageThresholds: UsageLimitThresholds {
+        UsageLimitThresholds(fiveHour: Defaults[.agentUsageFiveHourThreshold],
+                             sevenDay: Defaults[.agentUsageSevenDayThreshold])
+    }
+
+    var usageClosedNotchMode: ClosedNotchUsageMode {
+        ClosedNotchUsageMode(rawValue: Defaults[.agentUsageClosedNotchMode]) ?? .atWarning
+    }
+
+    /// The window the closed notch shows, or nil.
+    var usageClosedIndicator: UsageLimitIndicator? {
+        guard Defaults[.agentStatusEnabled] else { return nil }
+        return usageLimits.closedIndicator(mode: usageClosedNotchMode, thresholds: usageThresholds)
+    }
+
+    /// A limit is at or above its threshold: shown before music.
+    var showsUsageAlert: Bool { usageClosedIndicator?.isAlert ?? false }
+
+    /// Something to show at all (also below the threshold in mode "when idle").
+    var showsUsageIndicator: Bool { usageClosedIndicator != nil }
 
     var configDirectory: URL {
         ClaudeConfigLocator.configDirectory(
@@ -104,6 +129,16 @@ final class AgentStatusManager: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+        Publishers.MergeMany(
+            Defaults.publisher(.agentUsageShowInAgentsTab, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.agentUsageClosedNotchMode, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.agentUsageFiveHourThreshold, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.agentUsageSevenDayThreshold, options: []).map { _ in () }.eraseToAnyPublisher()
+        )
+        .sink { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }
+        .store(in: &cancellables)
         if Defaults[.agentStatusEnabled] { startServer() }
         refreshHookStatus()
     }
@@ -141,6 +176,12 @@ final class AgentStatusManager: ObservableObject {
         }
         if let channel { enqueuePermission(request, channel: channel) }
         publish()
+    }
+
+    /// Status line data: only rate_limits arrives here.
+    func handleUsage(_ update: UsageLimits) {
+        guard Defaults[.agentStatusEnabled] else { return }
+        if usageStore.apply(update, at: Date()) { publish() }
     }
 
     func decide(_ id: UUID, _ decision: PermissionDecision) {
@@ -218,10 +259,20 @@ final class AgentStatusManager: ObservableObject {
     private func startServer() {
         guard server == nil else { return }
         try? installer.ensureHookScript()
+        // The last known usage survives an app restart.
+        if usageStore.apply(UsageLimitsFile.load(from: paths.usageLimitsURL), at: Date()) { publish() }
         let newServer = AgentSocketServer(
             socketURL: paths.socketURL,
             replyTimeout: PermissionHookScript.replyTimeout(forHookTimeout: Defaults[.agentPermissionTimeout]),
             onMessage: { data, channel in
+                if StatusLineWireProtocol.isStatusLineMessage(data) {
+                    // Status line data: never logged, errors are dropped silently.
+                    channel?.cancel()
+                    if let update = try? StatusLineWireProtocol.parse(data) {
+                        Task { @MainActor in AgentStatusManager.shared.handleUsage(update) }
+                    }
+                    return
+                }
                 do {
                     let event = try HookWireProtocol.parse(data)
                     let request = AgentStatusManager.permissionRequest(from: data, event: event, channel: channel)
@@ -262,6 +313,7 @@ final class AgentStatusManager: ObservableObject {
         finishedFlashTask = nil
         finishedFlashUntil = nil
         store.removeAll()
+        usageStore.removeAll()
         publish()
         // The Agents tab disappears when the feature is off; do not leave the open notch stuck on it.
         if BoringViewCoordinator.shared.currentView == .agents {
@@ -307,7 +359,10 @@ final class AgentStatusManager: ObservableObject {
     }
 
     private func expireNow() {
-        if !store.expire(at: Date()).isEmpty { publish() }
+        let now = Date()
+        let sessionsChanged = !store.expire(at: now).isEmpty
+        let usageChanged = usageStore.expire(at: now)
+        if sessionsChanged || usageChanged { publish() }
     }
 
     private func startFinishedFlash(now: Date) {
@@ -330,6 +385,12 @@ final class AgentStatusManager: ObservableObject {
         if newIndicator != closedIndicator { closedIndicator = newIndicator }
         let newRequests = permissionQueue.items
         if newRequests != permissionRequests { permissionRequests = newRequests }
+        let newUsage = usageStore.limits
+        if newUsage != usageLimits {
+            usageLimits = newUsage
+            // Only a non-empty value is saved; an empty one never overwrites the last known state (E9).
+            if !newUsage.isEmpty { try? UsageLimitsFile.save(newUsage, to: paths.usageLimitsURL) }
+        }
     }
 
     private static func describe(_ error: Error) -> String {
