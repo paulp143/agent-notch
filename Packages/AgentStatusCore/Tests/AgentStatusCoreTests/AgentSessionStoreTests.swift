@@ -373,4 +373,29 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(store.sessions["s1"]?.lastAction, "No recent activity")
         XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "No recent activity")
     }
+
+    func testRedactedPostToolUseFailureHasNoDetails() throws {
+        var store = AgentSessionStore()
+        store.apply(ev(.postToolUseFailure, tool: "Bash", summary: "curl -H 'Authorization: x' secret.txt"), at: t0)
+        let session = try XCTUnwrap(store.sessions["s1"])
+        let shown = session.displayedAction(hidingDetails: true)
+        XCTAssertFalse(shown.contains("curl"))
+        XCTAssertFalse(shown.contains("secret.txt"))
+    }
+
+    func testRedactedPermissionRequestHasNoDetails() throws {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "Bash", summary: "rm -rf secret.txt"), at: t0)
+        let session = try XCTUnwrap(store.sessions["s1"])
+        let shown = session.displayedAction(hidingDetails: true)
+        XCTAssertFalse(shown.contains("rm -rf"))
+        XCTAssertFalse(shown.contains("secret.txt"))
+    }
+
+    func testSessionInitWithoutRedactedTextDoesNotLeakLastAction() {
+        let session = AgentSession(id: "x", cwd: nil, state: .working, lastAction: "Bash: cat secret.txt",
+                                   startedAt: t0, lastEventAt: t0, terminalBundleID: nil)
+        XCTAssertEqual(session.displayedAction(hidingDetails: true), AgentSession.defaultRedactedAction)
+        XCTAssertFalse(session.displayedAction(hidingDetails: true).contains("secret.txt"))
+    }
 }

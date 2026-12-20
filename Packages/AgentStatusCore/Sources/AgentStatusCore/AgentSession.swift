@@ -20,6 +20,9 @@ public struct AgentSession: Identifiable, Equatable, Sendable {
     /// Tool of the open PermissionRequest; PostToolUse of other (parallel) tools keeps the session waiting.
     public var pendingPermissionTool: String?
 
+    /// Shown when details are hidden and no redacted text was supplied.
+    public static let defaultRedactedAction = "Activity"
+
     public init(
         id: String,
         cwd: String?,
@@ -35,7 +38,8 @@ public struct AgentSession: Identifiable, Equatable, Sendable {
         self.projectName = AgentSession.projectName(for: cwd)
         self.state = state
         self.lastAction = lastAction
-        self.lastActionRedacted = lastActionRedacted ?? lastAction
+        // Fail-safe: a caller that gives no redacted text must not leak details of lastAction.
+        self.lastActionRedacted = lastActionRedacted ?? AgentSession.defaultRedactedAction
         self.startedAt = startedAt
         self.lastEventAt = lastEventAt
         self.terminalBundleID = terminalBundleID
