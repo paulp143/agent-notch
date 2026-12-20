@@ -115,4 +115,4 @@ For third-party licenses and attributions, see [THIRD_PARTY_LICENSES](THIRD_PART
 - [boring.notch](https://github.com/TheBoredTeam/boring.notch): the app this fork is built on. If you like it, consider [supporting the boring.notch authors on Ko-fi](https://www.ko-fi.com/alexander5015).
 - [MediaRemoteAdapter](https://github.com/ungive/mediaremote-adapter): Now Playing support on macOS 15.4+.
 - [NotchDrop](https://github.com/Lakr233/NotchDrop): the basis of the first version of the shelf feature in boring.notch.
-- Original icon by [@maxtron95](https://github.com/maxtron95).
+- App icon: designed for Agent Notch. The original boring.notch icon is by [@maxtron95](https://github.com/maxtron95).
