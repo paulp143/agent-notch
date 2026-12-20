@@ -25,13 +25,39 @@ public struct ClaudeHookInstaller {
         ClaudeSettingsHooks.Commands(event: hookCommand, permission: permissionHookCommand, permissionTimeout: permissionTimeout)
     }
 
+    public var statusLineCommand: String { ClaudeSettingsHooks.command(forScriptPath: paths.statusLineScriptURL.path) }
+
+    /// Key in the original file: the resolved settings.json path.
+    var settingsKey: String { settingsURL.resolvingSymlinksInPath().path }
+
+    func loadStoredOriginal() -> StatusLineOriginal? {
+        StatusLineOriginalFile.decode(try? Data(contentsOf: paths.statusLineOriginalURL))[settingsKey]
+    }
+
+    /// nil removes the entry; an empty map deletes the file. Written atomically, 0600.
+    func saveStoredOriginal(_ original: StatusLineOriginal?) throws {
+        let fm = FileManager.default
+        var originals = StatusLineOriginalFile.decode(try? Data(contentsOf: paths.statusLineOriginalURL))
+        originals[settingsKey] = original
+        if originals.isEmpty {
+            if fm.fileExists(atPath: paths.statusLineOriginalURL.path) {
+                try fm.removeItem(at: paths.statusLineOriginalURL)
+            }
+            return
+        }
+        try StatusLineOriginalFile.encode(originals).write(to: paths.statusLineOriginalURL, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.statusLineOriginalURL.path)
+    }
+
     public func status() -> HookInstallStatus {
         do {
             let target = settingsURL.resolvingSymlinksInPath()
             var data: Data?
             if FileManager.default.fileExists(atPath: target.path) { data = try Data(contentsOf: target) }
             let root = try ClaudeSettingsHooks.parse(data)
-            return ClaudeSettingsHooks.status(of: root, commands: hookCommands)
+            let hooks = ClaudeSettingsHooks.status(of: root, commands: hookCommands)
+            let statusLine = ClaudeSettingsStatusLine.status(of: root, command: statusLineCommand, original: loadStoredOriginal())
+            return ClaudeSettingsStatusLine.combined(hooks: hooks, statusLine: statusLine)
         } catch {
             return .unreadable(String(describing: error))
         }
@@ -47,6 +73,8 @@ public struct ClaudeHookInstaller {
             let socketPath = paths.socketURL.path
             try writeScript(HookScript.contents(socketPath: socketPath), to: paths.hookScriptURL)
             try writeScript(PermissionHookScript.contents(socketPath: socketPath), to: paths.permissionHookScriptURL)
+            try writeScript(StatusLineScript.contents(socketPath: socketPath, foreignCommand: loadStoredOriginal()?.foreignCommand),
+                            to: paths.statusLineScriptURL)
         } catch {
             throw HookInstallerError.io(error.localizedDescription)
         }
@@ -65,19 +93,33 @@ public struct ClaudeHookInstaller {
     public func install(now: Date = Date()) throws -> URL? {
         try ensureHookScript()
         let commands = hookCommands
+        let statusLineCommand = self.statusLineCommand
+        let socketPath = paths.socketURL.path
+        let stored = loadStoredOriginal()
         return try rewriteSettings(now: now) { root in
-            try ClaudeSettingsHooks.installing(into: root, commands: commands)
+            // Side effects on purpose: they run only after settings.json parsed and before it is written.
+            let original = ClaudeSettingsStatusLine.originalForInstall(root: root, stored: stored)
+            try saveStoredOriginal(original)
+            try writeScript(StatusLineScript.contents(socketPath: socketPath, foreignCommand: original.foreignCommand),
+                            to: paths.statusLineScriptURL)
+            let hooked = try ClaudeSettingsHooks.installing(into: root, commands: commands)
+            return ClaudeSettingsStatusLine.installing(into: hooked, command: statusLineCommand, original: original)
         }
     }
 
-    /// Removes only Agent Notch entries, then deletes the hook scripts.
+    /// Removes only Agent Notch entries (hooks and statusLine, restoring the original), then deletes the scripts and the saved usage state.
     @discardableResult
     public func uninstall(now: Date = Date()) throws -> URL? {
+        let stored = loadStoredOriginal()
         let backup = try rewriteSettings(now: now) { root in
-            try ClaudeSettingsHooks.uninstalling(from: root)
+            let unhooked = try ClaudeSettingsHooks.uninstalling(from: root)
+            return ClaudeSettingsStatusLine.uninstalling(from: unhooked, original: stored)
         }
         try? FileManager.default.removeItem(at: paths.hookScriptURL)
         try? FileManager.default.removeItem(at: paths.permissionHookScriptURL)
+        try? FileManager.default.removeItem(at: paths.statusLineScriptURL)
+        try? saveStoredOriginal(nil)
+        try? FileManager.default.removeItem(at: paths.usageLimitsURL)
         return backup
     }
 

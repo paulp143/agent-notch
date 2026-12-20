@@ -145,4 +145,93 @@ final class ClaudeHookInstallerTests: XCTestCase {
         XCTAssertEqual(fx.installer(timeout: 60).status(), .installed)
         XCTAssertEqual(try backups(in: fx.config).count, 1)
     }
+
+    func statusLine(_ fx: Fixture) throws -> [String: Any]? {
+        try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))["statusLine"] as? [String: Any]
+    }
+
+    func testInstallAddsStatusLine() throws {
+        let fx = try makeFixture()
+        try Data("{\"model\":\"opus\"}".utf8).write(to: fx.settings)
+        try fx.installer.install()
+        let entry = try XCTUnwrap(try statusLine(fx))
+        XCTAssertEqual(entry["type"] as? String, "command")
+        XCTAssertEqual(entry["command"] as? String, fx.installer.statusLineCommand)
+        XCTAssertEqual(entry.count, 2)
+        XCTAssertEqual(try permissions(fx.installer.paths.statusLineScriptURL), 0o700)
+        XCTAssertEqual(try permissions(fx.installer.paths.statusLineOriginalURL), 0o600)
+        XCTAssertEqual(fx.installer.status(), .installed)
+        let script = try String(contentsOf: fx.installer.paths.statusLineScriptURL, encoding: .utf8)
+        XCTAssertTrue(script.contains("\n:\n"))
+    }
+
+    func testInstallKeepsForeignStatusLine() throws {
+        let fx = try makeFixture()
+        try Data(#"{"model":"opus","statusLine":{"type":"command","command":"~/sl.sh","padding":2,"refreshInterval":5}}"#.utf8).write(to: fx.settings)
+        try fx.installer.install()
+        let entry = try XCTUnwrap(try statusLine(fx))
+        XCTAssertEqual(entry["command"] as? String, fx.installer.statusLineCommand)
+        XCTAssertEqual(entry["padding"] as? Int, 2)
+        XCTAssertEqual(entry["refreshInterval"] as? Int, 5)
+        let script = try String(contentsOf: fx.installer.paths.statusLineScriptURL, encoding: .utf8)
+        XCTAssertTrue(script.contains("/bin/sh -c '~/sl.sh'"))
+        XCTAssertEqual(fx.installer.loadStoredOriginal()?.foreignCommand, "~/sl.sh")
+        XCTAssertEqual(fx.installer.status(), .installed)
+
+        // Reinstall changes nothing and keeps the foreign original; the script survives ensureHookScript.
+        XCTAssertNil(try fx.installer.install())
+        try fx.installer.ensureHookScript()
+        XCTAssertEqual(fx.installer.loadStoredOriginal()?.foreignCommand, "~/sl.sh")
+        XCTAssertTrue(try String(contentsOf: fx.installer.paths.statusLineScriptURL, encoding: .utf8).contains("/bin/sh -c '~/sl.sh'"))
+
+        try fx.installer.uninstall()
+        let root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        let expected: [String: Any] = [
+            "model": "opus",
+            "statusLine": ["type": "command", "command": "~/sl.sh", "padding": 2, "refreshInterval": 5],
+        ]
+        XCTAssertTrue(ClaudeSettingsHooks.isEqual(root, expected))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.statusLineScriptURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.statusLineOriginalURL.path))
+        XCTAssertEqual(fx.installer.status(), .notInstalled)
+    }
+
+    func testUninstallLeavesReplacedStatusLineAlone() throws {
+        let fx = try makeFixture()
+        try Data("{\"model\":\"opus\"}".utf8).write(to: fx.settings)
+        try fx.installer.install()
+        var root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        root["statusLine"] = ["type": "command", "command": "mine.sh"]
+        try ClaudeSettingsHooks.serialize(root).write(to: fx.settings)
+        try fx.installer.uninstall()
+        let after = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        let expected: [String: Any] = ["model": "opus", "statusLine": ["type": "command", "command": "mine.sh"]]
+        XCTAssertTrue(ClaudeSettingsHooks.isEqual(after, expected))
+    }
+
+    func testHooksWithoutStatusLineNeedUpdate() throws {
+        let fx = try makeFixture()
+        let hooksOnly = try ClaudeSettingsHooks.installing(into: ["model": "opus"], commands: fx.installer.hookCommands)
+        try ClaudeSettingsHooks.serialize(hooksOnly).write(to: fx.settings)
+        XCTAssertEqual(fx.installer.status(), .outdated)
+        try fx.installer.install()
+        XCTAssertEqual(fx.installer.status(), .installed)
+    }
+
+    func testUninstallRemovesUsageSnapshot() throws {
+        let fx = try makeFixture()
+        try Data("{\"model\":\"opus\"}".utf8).write(to: fx.settings)
+        try fx.installer.install()
+        let limits = UsageLimits(fiveHour: UsageLimitWindow(usedPercentage: 10, resetsAt: Date(timeIntervalSinceNow: 3600)))
+        try UsageLimitsFile.save(limits, to: fx.installer.paths.usageLimitsURL)
+        try fx.installer.uninstall()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.usageLimitsURL.path))
+    }
+
+    func testInvalidJSONWritesNoOriginalFile() throws {
+        let fx = try makeFixture()
+        try Data("{".utf8).write(to: fx.settings)
+        XCTAssertThrowsError(try fx.installer.install())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fx.installer.paths.statusLineOriginalURL.path))
+    }
 }
