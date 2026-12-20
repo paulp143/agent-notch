@@ -62,6 +62,7 @@ struct AgentSessionListView: View {
 struct AgentSessionRow: View {
     let session: AgentSession
     @ObservedObject var manager = AgentStatusManager.shared
+    @Default(.agentHideCommands) var hideCommands
 
     private var indicator: ClosedNotchIndicator {
         switch session.state {
@@ -96,7 +97,7 @@ struct AgentSessionRow: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(session.lastAction)
+                Text(session.displayedAction(hidingDetails: hideCommands))
                     .font(.caption)
                     .foregroundStyle(.gray)
                     .lineLimit(1)
