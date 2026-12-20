@@ -26,9 +26,12 @@ EXEC="$($PB -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 ARCHS="$(lipo -archs "$APP/Contents/MacOS/$EXEC")"
 [[ "$ARCHS" == *arm64* && "$ARCHS" == *x86_64* ]] || { echo "error: not universal: $ARCHS" >&2; exit 1; }
 codesign --verify --deep --strict --verbose=2 "$APP"
-codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc'
-codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime'
-codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q 'com.apple.security.automation.apple-events'
+# Capture first: "codesign | grep -q" can end with SIGPIPE (141) under pipefail, once grep has matched.
+SIGN_INFO="$(codesign -dv "$APP" 2>&1)"
+grep -q 'Signature=adhoc' <<<"$SIGN_INFO"
+grep -q 'flags=.*runtime' <<<"$SIGN_INFO"
+ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
+grep -q 'com.apple.security.automation.apple-events' <<<"$ENTITLEMENTS"
 if $PB -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist" >/dev/null 2>&1; then echo "error: SUPublicEDKey present" >&2; exit 1; fi
 # DMG: app + /Applications link
 mkdir -p "$STAGING"
