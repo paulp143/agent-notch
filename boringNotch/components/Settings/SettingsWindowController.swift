@@ -92,6 +92,11 @@ class SettingsWindowController: NSWindowController {
         }
     }
     
+    func showWindow(selecting tab: String) {
+        SettingsNavigation.shared.selectedTab = tab
+        showWindow()
+    }
+
     override func close() {
         super.close()
         relinquishFocus()
@@ -105,8 +110,18 @@ class SettingsWindowController: NSWindowController {
     }
 }
 
+/// Selected sidebar item of the settings window, so callers can open a specific page (#30).
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    static let shared = SettingsNavigation()
+    static let agentsTab = "Agents"
+    @Published var selectedTab = "General"
+    private init() {}
+}
+
 extension SettingsWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
+        SettingsNavigation.shared.selectedTab = "General" // next plain open starts on the first page again (#30)
         relinquishFocus()
     }
     

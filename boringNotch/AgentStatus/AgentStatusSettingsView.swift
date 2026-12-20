@@ -12,6 +12,7 @@ import SwiftUI
 
 struct AgentStatusSettings: View {
     @ObservedObject var manager = AgentStatusManager.shared
+    @Default(.agentStatusEnabled) var agentStatusEnabled
     @Default(.agentClaudeConfigDirOverride) var configOverride
     @Default(.agentPermissionTimeout) var permissionTimeout
     @Default(.agentUsageClosedNotchMode) var usageClosedNotchMode
@@ -39,11 +40,12 @@ struct AgentStatusSettings: View {
         Form {
             Section {
                 Defaults.Toggle(key: .agentStatusEnabled) {
-                    Text("Show Claude Code session status")
+                    Text("Enable agent features")
                 }
                 Defaults.Toggle(key: .agentStatusShowInClosedNotch) {
                     Text("Show indicator in closed notch")
                 }
+                .disabled(!agentStatusEnabled)
                 HStack {
                     Text("Listener")
                     Spacer()
@@ -53,6 +55,10 @@ struct AgentStatusSettings: View {
                 }
             } header: {
                 Text("General")
+            } footer: {
+                Text("When off, Agent Notch stops listening and shows nothing from Claude Code. Installed hooks stay in settings.json but do nothing: they find no socket and exit at once, and Claude Code asks permissions and questions in the terminal. Use Uninstall hooks to remove them.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -80,6 +86,15 @@ struct AgentStatusSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .disabled(!agentStatusEnabled)
+
+            Section {
+                Defaults.Toggle(key: .agentHideCommands) { Text("Hide commands in the notch") }
+            } header: { Text("Privacy") } footer: {
+                Text("Shows only the tool name (for example Bash) instead of commands, file names, search patterns, web hosts and notification texts. Permission requests still show the full command, because you need to see what you allow. Turn off \"Open the notch for new requests\" while sharing your screen. Prompts are never shown or stored.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(!agentStatusEnabled)
 
             Section {
                 Defaults.Toggle(key: .agentUsageShowInAgentsTab) {
@@ -104,6 +119,7 @@ struct AgentStatusSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .disabled(!agentStatusEnabled)
 
             Section {
                 HStack {
@@ -119,9 +135,18 @@ struct AgentStatusSettings: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                HStack { Text("Source"); Spacer(); Text(manager.resolvedConfigDirectory.source.label).foregroundStyle(.secondary) }
+                if !manager.otherInstallations.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Also installed for")
+                        ForEach(manager.otherInstallations, id: \.self) { path in
+                            Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
                 HStack {
                     TextField("Config directory override", text: $configOverride)
-                        .onSubmit { manager.refreshHookStatus() }
+                        .onSubmit { manager.refreshHookStatus(); manager.refreshOtherInstallations() }
                     Button("Choose…") { chooseConfigDirectory() }
                 }
                 HStack {
@@ -136,13 +161,13 @@ struct AgentStatusSettings: View {
             } header: {
                 Text("Claude Code hooks")
             } footer: {
-                Text("A backup of settings.json is created before every change. Existing hooks are kept. Restart running Claude Code sessions to pick up changes. CLAUDE_CONFIG_DIR is only visible to Agent Notch if it is set for GUI apps; otherwise use the override. Also sets up the status line that reports usage limits.")
+                Text("A backup of settings.json is created before every change. Existing hooks are kept. Restart running Claude Code sessions to pick up changes. Agent Notch uses the override if set, otherwise CLAUDE_CONFIG_DIR (only if set for GUI apps; a value from .zshrc is not visible to an app started from the Finder), otherwise ~/.claude. With several config directories, install hooks in each one; the shared scripts are removed only when no directory uses them anymore. Also sets up the status line that reports usage limits.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Agents")
-        .onAppear { manager.refreshHookStatus() }
+        .onAppear { manager.refreshHookStatus(); manager.refreshOtherInstallations() }
     }
 
     private func chooseConfigDirectory() {
@@ -155,6 +180,7 @@ struct AgentStatusSettings: View {
         if panel.runModal() == .OK, let url = panel.url {
             configOverride = url.path
             manager.refreshHookStatus()
+            manager.refreshOtherInstallations()
         }
     }
 

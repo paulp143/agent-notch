@@ -302,4 +302,100 @@ final class AgentSessionStoreTests: XCTestCase {
         store.apply(ev(.stop), at: t0 + 1802)
         XCTAssertEqual(store.sessions["s1"]?.state, .done)
     }
+
+    func testEveryEventKindHasDefinedOutcome() {
+        for kind in HookEventKind.allCases {
+            var store = AgentSessionStore()
+            store.apply(ev(kind, tool: "Bash"), at: t0)
+            let expected: AgentState?
+            // Exhaustive on purpose: a new HookEventKind must get an outcome here, or this does not compile.
+            switch kind {
+            case .sessionStart, .stop, .stopFailure: expected = .done
+            case .userPromptSubmit, .preToolUse, .postToolUse, .postToolUseFailure: expected = .working
+            case .permissionRequest: expected = .waitingForInput
+            case .notification, .subagentStop, .interrupt, .sessionEnd: expected = nil
+            }
+            XCTAssertEqual(store.sessions["s1"]?.state, expected, "\(kind.rawValue)")
+        }
+    }
+
+    func testNotificationWithoutMessage() {
+        var store = AgentSessionStore()
+        store.apply(ev(.notification, type: "permission_prompt"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.state, .waitingForInput)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Needs input")
+    }
+
+    func testRedactedActionShowsOnlyToolName() throws {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse, tool: "Bash", summary: "curl -H 'Authorization: x'"), at: t0)
+        let session = try XCTUnwrap(store.sessions["s1"])
+        XCTAssertEqual(session.lastActionRedacted, "Bash")
+        XCTAssertEqual(session.displayedAction(hidingDetails: false), "Bash: curl -H 'Authorization: x'")
+        XCTAssertEqual(session.displayedAction(hidingDetails: true), "Bash")
+    }
+
+    func testRedactedActionWithoutToolName() {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "Using a tool")
+    }
+
+    func testRedactedNotificationMessage() {
+        var store = AgentSessionStore()
+        store.apply(ev(.notification, type: "permission_prompt", message: "Send the secret?"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Send the secret?")
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "Needs input")
+    }
+
+    func testRedactedFollowsPlainActions() {
+        var store = AgentSessionStore()
+        store.apply(ev(.userPromptSubmit), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, store.sessions["s1"]?.lastAction)
+        store.apply(ev(.stop), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, store.sessions["s1"]?.lastAction)
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, store.sessions["s1"]?.lastAction)
+    }
+
+    func testRedactedAfterPermissionRefresh() {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "Bash"), at: t0)
+        store.apply(ev(.postToolUse, tool: "Bash", summary: "rm -rf x"), at: t0)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "Bash: rm -rf x")
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "Bash")
+    }
+
+    func testExpireResetsRedacted() {
+        var store = AgentSessionStore()
+        store.apply(ev(.preToolUse, tool: "Bash", summary: "ls"), at: t0)
+        store.expire(at: t0 + 1000)
+        XCTAssertEqual(store.sessions["s1"]?.lastAction, "No recent activity")
+        XCTAssertEqual(store.sessions["s1"]?.lastActionRedacted, "No recent activity")
+    }
+
+    func testRedactedPostToolUseFailureHasNoDetails() throws {
+        var store = AgentSessionStore()
+        store.apply(ev(.postToolUseFailure, tool: "Bash", summary: "curl -H 'Authorization: x' secret.txt"), at: t0)
+        let session = try XCTUnwrap(store.sessions["s1"])
+        let shown = session.displayedAction(hidingDetails: true)
+        XCTAssertFalse(shown.contains("curl"))
+        XCTAssertFalse(shown.contains("secret.txt"))
+    }
+
+    func testRedactedPermissionRequestHasNoDetails() throws {
+        var store = AgentSessionStore()
+        store.apply(ev(.permissionRequest, tool: "Bash", summary: "rm -rf secret.txt"), at: t0)
+        let session = try XCTUnwrap(store.sessions["s1"])
+        let shown = session.displayedAction(hidingDetails: true)
+        XCTAssertFalse(shown.contains("rm -rf"))
+        XCTAssertFalse(shown.contains("secret.txt"))
+    }
+
+    func testSessionInitWithoutRedactedTextDoesNotLeakLastAction() {
+        let session = AgentSession(id: "x", cwd: nil, state: .working, lastAction: "Bash: cat secret.txt",
+                                   startedAt: t0, lastEventAt: t0, terminalBundleID: nil)
+        XCTAssertEqual(session.displayedAction(hidingDetails: true), AgentSession.defaultRedactedAction)
+        XCTAssertFalse(session.displayedAction(hidingDetails: true).contains("secret.txt"))
+    }
 }

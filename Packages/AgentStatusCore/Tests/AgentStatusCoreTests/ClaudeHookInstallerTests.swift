@@ -285,4 +285,184 @@ final class ClaudeHookInstallerTests: XCTestCase {
         let expected: [String: Any] = ["model": "opus", "statusLine": ["type": "command", "command": "mine.sh"]]
         XCTAssertTrue(ClaudeSettingsHooks.isEqual(after, expected))
     }
+
+    func testUninstallInvalidJSONWritesNothing() throws {
+        let fx = try makeFixture()
+        try fx.installer.install()
+        try Data("{".utf8).write(to: fx.settings)
+        XCTAssertThrowsError(try fx.installer.uninstall()) { error in
+            XCTAssertEqual(error as? HookInstallerError, .settings(.invalidJSON))
+        }
+        XCTAssertEqual(try String(contentsOf: fx.settings, encoding: .utf8), "{")
+        XCTAssertEqual(try backups(in: fx.config).count, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fx.installer.paths.hookScriptURL.path))
+    }
+
+    func testUninstallWithoutOwnEntriesChangesNothing() throws {
+        let fx = try makeFixture()
+        let original = Data("{\"model\":\"opus\"}".utf8)
+        try original.write(to: fx.settings)
+        XCTAssertNil(try fx.installer.uninstall())
+        XCTAssertEqual(try Data(contentsOf: fx.settings), original)
+        XCTAssertEqual(try backups(in: fx.config).count, 0)
+    }
+
+    func testUninstallKeepsForeignHooksAndFileMode() throws {
+        let fx = try makeFixture()
+        let foreign = Data("{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo hi\"}]}]}}".utf8)
+        try foreign.write(to: fx.settings)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: fx.settings.path)
+        try fx.installer.install()
+        try fx.installer.uninstall()
+        let root = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        let handlers = (root["hooks"] as? [String: Any]).map { $0.values.flatMap { ClaudeSettingsHooks.handlers(in: $0) } } ?? []
+        XCTAssertTrue(handlers.contains { ($0 as? [String: Any])?["command"] as? String == "echo hi" })
+        XCTAssertFalse(handlers.contains(where: ClaudeSettingsHooks.isOwnHandler))
+        XCTAssertEqual(try permissions(fx.settings), 0o640)
+    }
+
+    func testUninstallMissingConfigDirectory() throws {
+        let fx = try makeFixture(createConfig: false)
+        XCTAssertThrowsError(try fx.installer.uninstall()) { error in
+            XCTAssertEqual(error as? HookInstallerError, .configDirectoryMissing(fx.config.path))
+        }
+    }
+
+    func makeSecondConfig(_ fx: Fixture) throws -> URL {
+        let config = fx.root.appendingPathComponent("config2")
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        return config
+    }
+
+    func installer(for config: URL, _ fx: Fixture) -> ClaudeHookInstaller {
+        ClaudeHookInstaller(paths: fx.installer.paths, configDirectory: config)
+    }
+
+    func sharedFileURLs(_ fx: Fixture) -> [URL] {
+        let paths = fx.installer.paths
+        return [paths.hookScriptURL, paths.permissionHookScriptURL, paths.statusLineScriptURL]
+    }
+
+    func testUninstallKeepsScriptsWhileOtherConfigUsesThem() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try fx.installer.uninstall()
+        for url in sharedFileURLs(fx) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+        XCTAssertEqual(fx.installer.status(), .notInstalled)
+        XCTAssertEqual(other.status(), .installed)
+        XCTAssertEqual(fx.installer.otherInstallations(), [other.settingsKey])
+    }
+
+    func testOtherInstallationsListsTwoRemainingSorted() throws {
+        let fx = try makeFixture()
+        let config2 = try makeSecondConfig(fx)
+        let config3 = fx.root.appendingPathComponent("config3")
+        try FileManager.default.createDirectory(at: config3, withIntermediateDirectories: true)
+        let second = installer(for: config2, fx)
+        let third = installer(for: config3, fx)
+        try fx.installer.install()
+        try second.install()
+        try third.install()
+        let others = fx.installer.otherInstallations()
+        XCTAssertEqual(others, [second.settingsKey, third.settingsKey].sorted())
+        XCTAssertEqual(others.count, 2)
+        XCTAssertFalse(others.contains(fx.installer.settingsKey))
+    }
+
+    func testStatusLineScriptRewrittenAfterUninstallIsValidShell() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try fx.installer.uninstall()
+        let script = fx.installer.paths.statusLineScriptURL
+        XCTAssertTrue(FileManager.default.fileExists(atPath: script.path))
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-n", script.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    func testUninstallLastConfigRemovesSharedFiles() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try Data("{}".utf8).write(to: fx.installer.paths.usageLimitsURL)
+        try fx.installer.uninstall()
+        try other.uninstall()
+        let leftovers = sharedFileURLs(fx) + [fx.installer.paths.statusLineOriginalURL, fx.installer.paths.usageLimitsURL]
+        for url in leftovers {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+    }
+
+    func testOtherSettingsWithoutOwnEntriesDoNotKeepScripts() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try Data("{}".utf8).write(to: other.settingsURL)
+        try fx.installer.uninstall()
+        for url in sharedFileURLs(fx) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+    }
+
+    func testDeletedOtherSettingsDoNotKeepScripts() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try FileManager.default.removeItem(at: other.settingsURL)
+        try fx.installer.uninstall()
+        for url in sharedFileURLs(fx) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+    }
+
+    func testUnreadableOtherSettingsKeepScripts() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try Data("{".utf8).write(to: other.settingsURL)
+        try fx.installer.uninstall()
+        for url in sharedFileURLs(fx) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+    }
+
+    func testUninstallRewritesStatusLineScriptForRemainingConfig() throws {
+        let fx = try makeFixture()
+        try Data("{\"statusLine\":{\"type\":\"command\",\"command\":\"~/a.sh\"}}".utf8).write(to: fx.settings)
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try other.uninstall()
+        let script = try String(contentsOf: fx.installer.paths.statusLineScriptURL, encoding: .utf8)
+        XCTAssertTrue(script.contains("/bin/sh -c '~/a.sh'"))
+    }
+
+    func testReferencesAgentNotch() throws {
+        let fx = try makeFixture()
+        try fx.installer.install()
+        let full = try ClaudeSettingsHooks.parse(try Data(contentsOf: fx.settings))
+        var hooksOnly = full
+        hooksOnly.removeValue(forKey: ClaudeSettingsStatusLine.key)
+        var statusLineOnly = full
+        statusLineOnly.removeValue(forKey: "hooks")
+        XCTAssertTrue(ClaudeHookInstaller.referencesAgentNotch(hooksOnly))
+        XCTAssertTrue(ClaudeHookInstaller.referencesAgentNotch(statusLineOnly))
+        XCTAssertFalse(ClaudeHookInstaller.referencesAgentNotch([:]))
+        let foreign = try ClaudeSettingsHooks.parse(Data(
+            "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo agent-notch-hook.sh\"}]}]}}".utf8))
+        XCTAssertFalse(ClaudeHookInstaller.referencesAgentNotch(foreign))
+    }
 }

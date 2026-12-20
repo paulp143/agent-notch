@@ -24,6 +24,7 @@ final class AgentStatusManager: ObservableObject {
     @Published private(set) var serverError: String?
     @Published private(set) var hookStatus: HookInstallStatus = .notInstalled
     @Published private(set) var lastInstallMessage: String?
+    @Published private(set) var otherInstallations: [String] = []
     /// Open permission requests, oldest first. The notch shows the first one.
     @Published private(set) var permissionRequests: [PermissionRequest] = []
     /// Increases for every new request that should open the notch (#14).
@@ -78,13 +79,12 @@ final class AgentStatusManager: ObservableObject {
     /// Something to show at all (also below the threshold in mode "when idle").
     var showsUsageIndicator: Bool { usageClosedIndicator != nil }
 
-    var configDirectory: URL {
-        ClaudeConfigLocator.configDirectory(
-            override: Defaults[.agentClaudeConfigDirOverride],
-            environment: ProcessInfo.processInfo.environment,
-            homeDirectory: AgentPaths.realHomeDirectory()
-        )
+    var resolvedConfigDirectory: ClaudeConfigDirectory {
+        ClaudeConfigLocator.resolve(override: Defaults[.agentClaudeConfigDirOverride],
+                                    environment: ProcessInfo.processInfo.environment,
+                                    homeDirectory: AgentPaths.realHomeDirectory())
     }
+    var configDirectory: URL { resolvedConfigDirectory.url }
 
     private var installer: ClaudeHookInstaller {
         ClaudeHookInstaller(paths: paths, configDirectory: configDirectory, permissionTimeout: Defaults[.agentPermissionTimeout])
@@ -231,20 +231,32 @@ final class AgentStatusManager: ObservableObject {
             lastInstallMessage = "Error: \(Self.describe(error))"
         }
         refreshHookStatus()
+        refreshOtherInstallations()
     }
 
     func uninstallHooks() {
         do {
             let backup = try installer.uninstall()
-            lastInstallMessage = backup.map { "Removed. Backup: \($0.lastPathComponent)" } ?? "Removed."
+            let kept = installer.otherInstallations().count
+            let base = backup.map { "Removed. Backup: \($0.lastPathComponent)" } ?? "Removed."
+            lastInstallMessage = kept == 0 ? base : base + " Scripts kept: still used by \(kept) other config " + (kept == 1 ? "directory." : "directories.")
         } catch {
             lastInstallMessage = "Error: \(Self.describe(error))"
         }
         refreshHookStatus()
+        refreshOtherInstallations()
     }
 
+    /// Cheap status refresh. Does not touch `otherInstallations` (file reads), see `refreshOtherInstallations()`.
     func refreshHookStatus() {
         hookStatus = installer.status()
+    }
+
+    /// Reads the registry and other settings files, so call it only where the list is shown (Agents settings)
+    /// and after install/uninstall, never on the main-thread hot path of the session list.
+    func refreshOtherInstallations() {
+        let others = installer.otherInstallations()
+        if others != otherInstallations { otherInstallations = others }
     }
 
     func activateTerminal(for session: AgentSession) {

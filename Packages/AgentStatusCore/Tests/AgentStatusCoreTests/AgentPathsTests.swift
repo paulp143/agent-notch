@@ -52,6 +52,35 @@ final class AgentPathsTests: XCTestCase {
         XCTAssertEqual(url.path, "/Users/tester/.claude")
     }
 
+    func testResolveSourceOverride() {
+        let resolved = ClaudeConfigLocator.resolve(override: "/tmp/cfg", environment: ["CLAUDE_CONFIG_DIR": "/env"], homeDirectory: home)
+        XCTAssertEqual(resolved.url.path, "/tmp/cfg")
+        XCTAssertEqual(resolved.source, .override)
+    }
+
+    func testResolveSourceEnvironment() {
+        let resolved = ClaudeConfigLocator.resolve(override: nil, environment: ["CLAUDE_CONFIG_DIR": "/env/claude"], homeDirectory: home)
+        XCTAssertEqual(resolved.url.path, "/env/claude")
+        XCTAssertEqual(resolved.source, .environment)
+    }
+
+    func testResolveSourceStandard() {
+        let resolved = ClaudeConfigLocator.resolve(override: nil, environment: [:], homeDirectory: home)
+        XCTAssertEqual(resolved.url.path, "/Users/tester/.claude")
+        XCTAssertEqual(resolved.source, .standard)
+    }
+
+    func testBlankOverrideFallsBackToEnvironmentSource() {
+        let resolved = ClaudeConfigLocator.resolve(override: "  ", environment: ["CLAUDE_CONFIG_DIR": "/env/claude"], homeDirectory: home)
+        XCTAssertEqual(resolved.url.path, "/env/claude")
+        XCTAssertEqual(resolved.source, .environment)
+    }
+
+    func testSourceLabelsDistinct() {
+        let labels = Set([ClaudeConfigSource.override, .environment, .standard].map(\.label))
+        XCTAssertEqual(labels.count, 3)
+    }
+
     func testBackupFileName() {
         let name = ClaudeConfigLocator.backupFileName(for: "settings.json", date: Date(timeIntervalSince1970: 0),
                                                       timeZone: TimeZone(identifier: "UTC") ?? .current)

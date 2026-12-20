@@ -121,4 +121,29 @@ final class HookWireProtocolTests: XCTestCase {
             XCTAssertEqual(error as? HookWireError, .badMagic)
         }
     }
+
+    func testURLSummaryIsHostOnly() throws {
+        let event = try HookWireProtocol.parse(message(
+            #"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"WebFetch","tool_input":{"url":"https://user:pw@example.com/p?token=x"}}"#))
+        XCTAssertEqual(event.toolSummary, "example.com")
+    }
+
+    func testSummaryTruncatedTo80() throws {
+        let command = String(repeating: "a", count: 100)
+        let event = try HookWireProtocol.parse(message(
+            #"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"\#(command)"}}"#))
+        let summary = try XCTUnwrap(event.toolSummary)
+        XCTAssertEqual(summary.count, 81)
+        XCTAssertTrue(summary.hasSuffix("…"))
+    }
+
+    func testPromptFieldIsIgnored() throws {
+        let event = try HookWireProtocol.parse(message(
+            #"{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"secret-token"}"#))
+        for child in Mirror(reflecting: event).children {
+            if let text = child.value as? String {
+                XCTAssertFalse(text.contains("secret-token"), "\(child.label ?? "?") holds prompt text")
+            }
+        }
+    }
 }

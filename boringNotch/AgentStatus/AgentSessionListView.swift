@@ -31,11 +31,14 @@ struct AgentSessionListView: View {
                     VStack(spacing: 8) {
                         EmptyStateView(message: "No Claude Code sessions")
                         if manager.hookStatus != .installed {
-                            Button("Set up hooks…") {
-                                SettingsWindowController.shared.showWindow()
+                            Button {
+                                SettingsWindowController.shared.showWindow(selecting: SettingsNavigation.agentsTab)
+                            } label: {
+                                Label("Set up hooks…", systemImage: "wrench.and.screwdriver")
                             }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.gray)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityHint("Opens the Agents page in Agent Notch settings")
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -62,6 +65,7 @@ struct AgentSessionListView: View {
 struct AgentSessionRow: View {
     let session: AgentSession
     @ObservedObject var manager = AgentStatusManager.shared
+    @Default(.agentHideCommands) var hideCommands
 
     private var indicator: ClosedNotchIndicator {
         switch session.state {
@@ -96,7 +100,7 @@ struct AgentSessionRow: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(session.lastAction)
+                Text(session.displayedAction(hidingDetails: hideCommands))
                     .font(.caption)
                     .foregroundStyle(.gray)
                     .lineLimit(1)

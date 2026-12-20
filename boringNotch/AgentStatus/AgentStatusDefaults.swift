@@ -23,4 +23,6 @@ extension Defaults.Keys {
     static let agentUsageClosedNotchMode = Key<String>("agentUsageClosedNotchMode", default: "atWarning")
     static let agentUsageFiveHourThreshold = Key<Double>("agentUsageFiveHourThreshold", default: 80)
     static let agentUsageSevenDayThreshold = Key<Double>("agentUsageSevenDayThreshold", default: 80)
+    /// Shows only tool names instead of commands, file names, patterns and hosts (#28).
+    static let agentHideCommands = Key<Bool>("agentHideCommands", default: false)
 }
