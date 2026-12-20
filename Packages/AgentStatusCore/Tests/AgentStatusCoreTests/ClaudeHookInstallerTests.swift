@@ -357,6 +357,38 @@ final class ClaudeHookInstallerTests: XCTestCase {
         XCTAssertEqual(fx.installer.otherInstallations(), [other.settingsKey])
     }
 
+    func testOtherInstallationsListsTwoRemainingSorted() throws {
+        let fx = try makeFixture()
+        let config2 = try makeSecondConfig(fx)
+        let config3 = fx.root.appendingPathComponent("config3")
+        try FileManager.default.createDirectory(at: config3, withIntermediateDirectories: true)
+        let second = installer(for: config2, fx)
+        let third = installer(for: config3, fx)
+        try fx.installer.install()
+        try second.install()
+        try third.install()
+        let others = fx.installer.otherInstallations()
+        XCTAssertEqual(others, [second.settingsKey, third.settingsKey].sorted())
+        XCTAssertEqual(others.count, 2)
+        XCTAssertFalse(others.contains(fx.installer.settingsKey))
+    }
+
+    func testStatusLineScriptRewrittenAfterUninstallIsValidShell() throws {
+        let fx = try makeFixture()
+        let other = installer(for: try makeSecondConfig(fx), fx)
+        try fx.installer.install()
+        try other.install()
+        try fx.installer.uninstall()
+        let script = fx.installer.paths.statusLineScriptURL
+        XCTAssertTrue(FileManager.default.fileExists(atPath: script.path))
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-n", script.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
     func testUninstallLastConfigRemovesSharedFiles() throws {
         let fx = try makeFixture()
         let other = installer(for: try makeSecondConfig(fx), fx)
